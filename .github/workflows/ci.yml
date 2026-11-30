@@ -70,9 +70,12 @@ jobs:
           @semantic-release/release-notes-generator@14.1.1
           @semantic-release/npm@13.1.5
           @semantic-release/github@12.0.8
+          semantic-release-slack-bot@4.0.2
       - run: npx --no-install semantic-release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Empty until the bot exists; release.config.mjs then leaves the Slack plugin out.
+          SLACK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK }}
 
   # Prereleases only — a suffixed tag (v1.2.0-rc.1) publishes under the suffix dist-tag, never latest.
   publish:

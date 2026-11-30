@@ -614,6 +614,43 @@ check "npm-newer: the dev placeholder is never nagged" "$(_un_newer 2.0.0 0.0.0-
 check "npm-newer: a prerelease never prompts" "$(_un_newer 1.3.0-rc.1 1.2.0)" "no"
 check "npm-newer: empty cache" "$(_un_newer '' 1.2.0)" "no"
 
+# --- release.config.mjs: the Slack notice (ported from corti-cli's release-config tests) ---
+# Prints one "ok"/"FAIL" line per case; node reads the program on stdin.
+_rc_out="$(REPO="$REPO" node --input-type=module - <<'RCJS' 2>&1
+const url = new URL(`file://${process.env.REPO}/release.config.mjs`);
+const R = "https://github.com/corticph/corti-bridge";
+const link = (n) => `(<${R}/pull/${n}|#${n}>)`;
+const results = [];
+const eq = (name, got, want) => results.push(`${JSON.stringify(got) === JSON.stringify(want) ? "ok  " : "FAIL"} release: ${name}${JSON.stringify(got) === JSON.stringify(want) ? "" : ` (got ${JSON.stringify(got)})`}`);
+delete process.env.SLACK_WEBHOOK;
+const off = await import(`${url}?off`);
+eq("no webhook leaves the Slack plugin out", off.default.plugins.some((p) => Array.isArray(p) && p[0] === "semantic-release-slack-bot"), false);
+process.env.SLACK_WEBHOOK = "https://hooks.example.invalid/x";
+const on = await import(`${url}?on`);
+const slack = on.default.plugins.find((p) => Array.isArray(p) && p[0] === "semantic-release-slack-bot");
+eq("a webhook adds exactly one Slack plugin", on.default.plugins.filter((p) => Array.isArray(p) && p[0] === "semantic-release-slack-bot").length, 1);
+eq("the plugin reads SLACK_WEBHOOK and names the package", [slack?.[1].slackWebhookEnVar, slack?.[1].packageName], ["SLACK_WEBHOOK", "@corti/bridge"]);
+eq("lines: breaking, feat, fix, revert, with PR links", on.releaseLines([
+  { subject: "revert: undo the flag rename (#5)" },
+  { subject: "fix(wrapper): first fix (#4)" },
+  { subject: "feat: first feat (#3)" },
+  { subject: "feat(setup)!: drop the old flag (#1)" },
+  { subject: "chore(deps): bump things (#9)" },
+]), [
+  `• breaking · feat(setup) — drop the old flag ${link(1)}`,
+  `• feat: first feat ${link(3)}`,
+  `• fix(wrapper): first fix ${link(4)}`,
+  `• revert: undo the flag rename ${link(5)}`,
+]);
+const msg = on.slackSuccessMessage({}, { nextRelease: { version: "1.2.3", type: "patch" }, commits: [{ subject: "fix: a thing (#7)" }] });
+eq("headline names the bridge package", msg.blocks[0].text.text, `Released <${R}/releases/tag/v1.2.3|*v1.2.3*> of \`@corti/bridge\`\n• fix: a thing ${link(7)}`);
+console.log(results.join("\n"));
+RCJS
+)" || :
+printf '%s\n' "$_rc_out"
+FAILED=$((FAILED + $(printf '%s\n' "$_rc_out" | grep -c '^FAIL' || :)))
+[ -n "$(printf '%s\n' "$_rc_out" | grep '^ok')" ] || fail "release: the config tests did not run"
+
 # --- Clone mode without setup.sh: the wrapper finds its own tree ---
 check "clone: bin/corti-bridge --version" "$(env -u CORTI_PROXY_DIR -u CC_PROXY_DIR sh "$REPO/bin/corti-bridge" --version 2>/dev/null)" \
   "$(sed -n 's/^  "version": "\(.*\)",$/\1/p' "$REPO/package.json")"
