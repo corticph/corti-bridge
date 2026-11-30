@@ -148,7 +148,7 @@ gateway_start() {
     # An uninstalled wrapper still holds the placeholder path; say so instead of polling for 20s.
     if [ ! -f "$PROXY_DIR/gateway.mjs" ]; then
         echo "corti-bridge: no gateway.mjs at $PROXY_DIR" >&2
-        echo "corti-bridge: run ./setup.sh from your clone to install the wrapper, or set CORTI_PROXY_DIR to the clone path" >&2
+        echo "corti-bridge: reinstall corti-bridge (npm i -g, or ./setup.sh from a clone), or set CORTI_PROXY_DIR to its directory" >&2
         exit 1
     fi
     # The advisor child is spawned by bare name from the gateway's PATH. npm's bin dir can drop off
@@ -390,7 +390,7 @@ case "${1:-}" in
         CC_REPO_DIR="$PROXY_DIR"
         CC_STATE_DIR="$CORTI_DIR"
         CC_SETUP_CMD="corti-bridge setup"
-        CC_REFRESH_CMD="corti-bridge models --reset"
+        CC_REFRESH_CMD="corti-bridge models"
         CC_PROFILE_HINT="edit $CORTI_DIR/profile.env"
         CC_FATAL_FOOTER="Nothing was configured."
         CC_VERSION="$(pkg_field version)"

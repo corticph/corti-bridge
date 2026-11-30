@@ -526,6 +526,9 @@ EOF
   _pk_doc="$(_pk_env CORTI_BEARER=x CORTI_BASE_URL=https://ai.eu.corti.app/v1 PATH="$_pk/stubs:$PATH" "$B" doctor 2>/dev/null)" && _pk_rc=0 || _pk_rc=$?
   [ "$_pk_rc" != 2 ] && _pk_d2=yes || _pk_d2="no ($(printf '%s\n' "$_pk_doc" | grep '^\[FAIL\]' | head -3))"
   check "pkg: doctor on a configured npm install never exits 2" "$_pk_d2" "yes"
+  # Healthy state must never be pointed at --reset, which clears pins.
+  check "pkg: doctor verifies with --deep, not a pin-clearing reset" \
+    "$(printf '%s\n' "$_pk_doc" | grep -c 'run corti-bridge doctor --deep to verify'):$(printf '%s\n' "$_pk_doc" | grep -c 'models --reset' || :)" "1:0"
 
   # A models.env a launch can't load is never reported ready, and setup leaves it for the user.
   cp "$_pk/home/.corti-bridge/models.env" "$_pk/models.good"

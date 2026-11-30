@@ -334,7 +334,7 @@ _d_check_models_env() {
     _d_md_file="$_d_CORTI_DIR/models.env"
     if [ ! -f "$_d_md_file" ]; then
         _d_report FAIL models-env "missing" \
-            "Run $_d_SETUP (or $_d_REFRESH to re-detect from Corti)."
+            "Run $_d_SETUP (or $_d_REPAIR to re-detect from Corti)."
     else
         _d_opus=$(models_env_get "$_d_md_file" ANTHROPIC_DEFAULT_OPUS_MODEL || true)
         _d_sonnet=$(models_env_get "$_d_md_file" ANTHROPIC_DEFAULT_SONNET_MODEL || true)
@@ -347,10 +347,10 @@ _d_check_models_env() {
         [ -n "$_d_ctx" ]    || _d_missing="$_d_missing context-tokens"
         if [ -n "$_d_missing" ]; then
             _d_report FAIL models-env "missing keys:$_d_missing" \
-                "Run $_d_REFRESH to re-detect from Corti."
+                "Run $_d_REPAIR to re-detect from Corti."
         else
             _d_report OK models-env "opus=$_d_opus sonnet=$_d_sonnet haiku=$_d_haiku ctx=$_d_ctx" \
-                "Values not validated against Corti's catalog (run $_d_REFRESH to verify)."
+                "Values not validated against Corti's catalog (run $_d_VERIFY to verify)."
         fi
     fi
 }
@@ -758,11 +758,16 @@ EOF
     _d_PKGNAME="${_d_PKGNAME:-<package>}"
     if [ "$_d_PKG" = 1 ]; then
         _d_SETUP="corti-bridge setup"
-        _d_REFRESH="corti-bridge models --reset"
+        # A healthy file is refreshed in the picker, which shows pins; --reset (clears pins) is the repair.
+        _d_REFRESH="corti-bridge models"
+        _d_REPAIR="corti-bridge models --reset"
+        _d_VERIFY="corti-bridge doctor --deep"
         _d_REPROFILE="edit $(_d_tilde "$_d_CORTI_DIR/profile.env")"
     else
         _d_SETUP="./setup.sh"
         _d_REFRESH="./setup.sh --fresh"
+        _d_REPAIR="./setup.sh --fresh"
+        _d_VERIFY="./setup.sh --fresh"
         _d_REPROFILE="run ./setup.sh --fresh"
     fi
     _d_n_ok=0
