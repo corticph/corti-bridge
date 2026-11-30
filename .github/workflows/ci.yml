@@ -12,6 +12,8 @@ jobs:
   test:
     name: Test (${{ matrix.os }}, node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -45,6 +47,8 @@ jobs:
     needs: [test]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.RELEASE_ENABLED == 'true'
     runs-on: ubuntu-latest
+    # Holds the publish credentials; restrict it in repo settings so only main and v* tags can use them.
+    environment: npm-publish
     permissions:
       contents: write
       id-token: write
@@ -74,8 +78,9 @@ jobs:
   publish:
     name: Publish prerelease to npm
     needs: [test]
-    if: startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-')
+    if: startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-') && vars.RELEASE_ENABLED == 'true'
     runs-on: ubuntu-latest
+    environment: npm-publish
     permissions:
       contents: read
       id-token: write
@@ -88,8 +93,21 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           VERSION="${TAG#v}"
+          # Build metadata (v1.2.3+x) would publish a stable version, and npm refuses a dist-tag that
+          # parses as a semver range (v1.2.3-1), so only letter-led prerelease words get through.
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+-[A-Za-z][0-9A-Za-z-]*(\.[0-9A-Za-z-]+)*$'; then
+            echo "::error::Prerelease tags look like v1.2.3-rc.1 (a letter-led prerelease word, no build metadata)."
+            exit 1
+          fi
           PRERELEASE="${VERSION#*-}"
           SUFFIX="${PRERELEASE%%.*}"
+          # latest would replace the stable release; x and X are themselves semver ranges.
+          case "$SUFFIX" in
+            latest | x | X)
+              echo "::error::The prerelease word becomes the dist-tag, and must not be latest, x or X."
+              exit 1
+              ;;
+          esac
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "suffix=$SUFFIX" >> "$GITHUB_OUTPUT"
 
@@ -115,6 +133,7 @@ jobs:
     name: Block manual stable tag
     if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
     runs-on: ubuntu-latest
+    permissions: {}
     steps:
       - run: |
           echo "::error::Stable releases are cut by semantic-release on merge to main, not by manual tags."
