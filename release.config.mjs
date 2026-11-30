@@ -4,20 +4,19 @@ const REPO = "https://github.com/corticph/corti-bridge";
 // package.json owns the name; resolved from this file so the config loads from any cwd
 const { name: PACKAGE } = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"));
 
+// Shared by both plugins: the notes generator's default pattern has no `!`, so a breaking
+// `feat!:` commit would bump the major version yet be missing from its own release notes.
+const PARSER_OPTS = {
+    headerPattern: /^(\w*)(?:\((.*)\))?(!)?: (.*)$/,
+    headerCorrespondence: ["type", "scope", "breaking", "subject"],
+    breakingHeaderPattern: /^(\w*)(?:\((.*)\))?!: (.*)$/,
+};
+
 export default {
     branches: ["main"],
     plugins: [
-        [
-            "@semantic-release/commit-analyzer",
-            {
-                parserOpts: {
-                    headerPattern: /^(\w*)(?:\((.*)\))?(!)?: (.*)$/,
-                    headerCorrespondence: ["type", "scope", "breaking", "subject"],
-                    breakingHeaderPattern: /^(\w*)(?:\((.*)\))?!: (.*)$/,
-                },
-            },
-        ],
-        "@semantic-release/release-notes-generator",
+        ["@semantic-release/commit-analyzer", { parserOpts: PARSER_OPTS }],
+        ["@semantic-release/release-notes-generator", { parserOpts: PARSER_OPTS }],
         "@semantic-release/npm",
         [
             "@semantic-release/github",
