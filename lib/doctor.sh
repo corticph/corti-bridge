@@ -187,6 +187,7 @@ $_d_phys
 # Two installs share one gateway port and state dir, so PATH order silently picks the code.
 _d_check_multi_install() {
     _d_all=$(_d_installs_on_path)
+    _d_multi=0
     _d_n=0
     _d_list=''
     _d_oldifs=$IFS
@@ -200,6 +201,7 @@ _d_check_multi_install() {
     set +f
     IFS=$_d_oldifs
     if [ "$_d_n" -gt 1 ]; then
+        _d_multi=1
         _d_report WARN installs "$_d_n corti-bridge commands on PATH: $_d_list" \
             "The first one runs. Keep one: an npm install (npm rm -g $_d_PKGNAME) or a clone (./setup.sh --uninstall)."
     fi
@@ -210,11 +212,12 @@ _d_check_multi_install() {
 _d_check_wrapper() {
     if [ "$_d_PKG" = 1 ]; then
         _d_report OK wrapper "npm package ${_d_VERSION:-(version unknown)} at $(_d_tilde "$PROXY_DIR")" ""
-        if [ -f "$_d_WRAPPER" ]; then
-            _d_report WARN wrapper "a clone install is also present at $(_d_tilde "$_d_WRAPPER")" \
-                "Whichever comes first on PATH runs. Remove one (the clone: ./setup.sh --uninstall from it)."
-        fi
         _d_check_multi_install
+        # Only a clone wrapper that is off PATH needs its own row; on PATH, the installs row named it.
+        if [ -f "$_d_WRAPPER" ] && [ "$_d_multi" != 1 ]; then
+            _d_report WARN wrapper "a clone install is also present at $(_d_tilde "$_d_WRAPPER")" \
+                "Remove it if unused (./setup.sh --uninstall from its clone): it shares this install's state and gateway port."
+        fi
         return 0
     fi
     _d_check_multi_install
