@@ -163,6 +163,8 @@ _d_installs_on_path() {
     _d_seen=''
     _d_oldifs=$IFS
     IFS=:
+    # No globbing: a PATH entry is a literal directory, even one containing * or ?.
+    set -f
     for _d_p in $PATH; do
         IFS=$_d_oldifs
         [ -n "$_d_p" ] && [ -f "$_d_p/corti-bridge" ] && [ -x "$_d_p/corti-bridge" ] || continue
@@ -178,6 +180,7 @@ $_d_phys
 }$_d_phys"
         printf '%s\n' "$_d_p/corti-bridge"
     done
+    set +f
     IFS=$_d_oldifs
 }
 
@@ -189,14 +192,16 @@ _d_check_multi_install() {
     _d_oldifs=$IFS
     IFS='
 '
+    set -f
     for _d_w in $_d_all; do
         _d_n=$((_d_n + 1))
         _d_list="${_d_list:+$_d_list, }$(_d_tilde "$_d_w")"
     done
+    set +f
     IFS=$_d_oldifs
     if [ "$_d_n" -gt 1 ]; then
         _d_report WARN installs "$_d_n corti-bridge commands on PATH: $_d_list" \
-            "The first one runs. Keep one: an npm install (npm rm -g $(pkg_field name 2>/dev/null || echo '<package>')) or a clone (./setup.sh --uninstall)."
+            "The first one runs. Keep one: an npm install (npm rm -g $_d_PKGNAME) or a clone (./setup.sh --uninstall)."
     fi
 }
 
@@ -497,7 +502,7 @@ _d_check_gateway() {
 # already pulled down, and never reaches the network itself, so `doctor` stays offline-safe.
 _d_check_update() {
     if [ "$_d_PKG" = 1 ]; then
-        _d_report OK update "npm package ${_d_VERSION:-} - update with: npm i -g $(pkg_field name 2>/dev/null || echo '<package>')@latest" ""
+        _d_report OK update "npm package ${_d_VERSION:-(version unknown)} - update with: npm i -g $_d_PKGNAME@latest" ""
         return 0
     fi
     if [ ! -d "$PROXY_DIR/.git" ]; then
@@ -745,7 +750,12 @@ EOF
     _d_PKG=0
     [ "${INSTALL_MODE:-clone}" = package ] && _d_PKG=1
     _d_VERSION=''
-    command -v pkg_field >/dev/null 2>&1 && _d_VERSION=$(pkg_field version)
+    _d_PKGNAME=''
+    if command -v pkg_field >/dev/null 2>&1; then
+        _d_VERSION=$(pkg_field version)
+        _d_PKGNAME=$(pkg_field name)
+    fi
+    _d_PKGNAME="${_d_PKGNAME:-<package>}"
     if [ "$_d_PKG" = 1 ]; then
         _d_SETUP="corti-bridge setup"
         _d_REFRESH="corti-bridge models --reset"

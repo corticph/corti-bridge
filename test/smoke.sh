@@ -408,7 +408,11 @@ else
   _pk_name="$(sed -n 's/^  "name": "\(.*\)",$/\1/p' "$REPO/package.json")"
   mkdir -p "$_pk/tgz" "$_pk/home" "$_pk/bin" "$_pk/stubs"
   _pk_npm() { HOME="$_pk/home" npm_config_cache="$_pk/npm-cache" npm "$@" --no-audit --no-fund --loglevel=error; }
-  _pk_tgz="$(cd "$REPO" && _pk_npm pack --pack-destination "$_pk/tgz" 2>/dev/null | tail -1)"
+  # Pack a copy stamped with a sentinel version, so --version is checked against a real stamp.
+  mkdir -p "$_pk/src"
+  tar -cf - --exclude=.git --exclude=.context --exclude=test -C "$REPO" . | tar -xf - -C "$_pk/src"
+  (cd "$_pk/src" && _pk_npm version 9.9.9-smoke --no-git-tag-version >/dev/null 2>&1) || :
+  _pk_tgz="$(cd "$_pk/src" && _pk_npm pack --pack-destination "$_pk/tgz" 2>/dev/null | tail -1)"
   _pk_list="$(tar -tzf "$_pk/tgz/$_pk_tgz" 2>/dev/null || true)"
   _pk_has() { case "$_pk_list" in *"package/$1"*) echo yes ;; *) echo no ;; esac; }
   check "pkg: tarball ships the gateway" "$(_pk_has gateway.mjs)" "yes"
@@ -430,11 +434,7 @@ else
   _pk_field() { node -e 'const o=JSON.parse(require("fs").readFileSync(0,"utf8"));process.stdout.write(JSON.stringify(o[process.argv[1]]))' "$1"; }
 
   _pk_v="$(_pk_env "$B" --version 2>/dev/null || true)"
-  case "$_pk_v" in
-    [0-9]*.[0-9]*.[0-9]*) _pk_vok=yes ;;
-    *) _pk_vok="no ($_pk_v)" ;;
-  esac
-  check "pkg: --version prints a semver" "$_pk_vok" "yes"
+  check "pkg: --version prints the stamped version" "$_pk_v" "9.9.9-smoke"
   # The gateway's PATH pin means the advisor child runs the package's bin/ by bare name.
   _pk_root="$(cd "$_pk/prefix/lib/node_modules/$_pk_name" && pwd -P)"
   check "pkg: bare name from the package bin/ resolves" \
