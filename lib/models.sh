@@ -88,15 +88,11 @@ models_fingerprint() {
 }
 
 # Drops the fable tier when its fingerprint matches opus. An empty fingerprint = no dedupe
-# (unreachable/cold gateway leaves tiers as ranked); a pinned fable is returned untouched.
+# (unreachable/cold gateway leaves tiers as ranked).
 # $1 models.env content; echoes it back, fable lines removed if they are a duplicate.
 models_dedupe_fable() {
   _md_fb="$(printf '%s\n' "$1" | sed -n 's/^ANTHROPIC_DEFAULT_FABLE_MODEL="\(.*\)"$/\1/p')"
   if [ -z "$_md_fb" ]; then
-    printf '%s\n' "$1"
-    return 0
-  fi
-  if [ "$(printf '%s\n' "$1" | sed -n 's/^ANTHROPIC_DEFAULT_FABLE_MODEL_PIN="\(.*\)"$/\1/p')" = "1" ]; then
     printf '%s\n' "$1"
     return 0
   fi
@@ -110,29 +106,6 @@ models_dedupe_fable() {
   else
     printf '%s\n' "$1"
   fi
-}
-
-# Echoes the pinned fable block from an existing models.env, or nothing if it isn't pinned.
-# A pin is ANTHROPIC_DEFAULT_FABLE_MODEL plus _PIN=1; _NAME and _SUPPORTED_CAPABILITIES ride
-# along if present. Carried verbatim across a --fresh refresh because a pinned model is one
-# the auto-ranker can't (re)rank, served as fable regardless of which pod it routes to.
-# $1 models.env path
-models_fable_pin() {
-  [ -f "$1" ] || return 0
-  [ "$(models_env_get "$1" ANTHROPIC_DEFAULT_FABLE_MODEL_PIN || true)" = "1" ] || return 0
-  _md_pin_fb="$(models_env_get "$1" ANTHROPIC_DEFAULT_FABLE_MODEL || true)"
-  [ -n "$_md_pin_fb" ] || return 0
-
-  _md_pin="ANTHROPIC_DEFAULT_FABLE_MODEL=\"$_md_pin_fb\""
-  _md_pin_name="$(models_env_get "$1" ANTHROPIC_DEFAULT_FABLE_MODEL_NAME || true)"
-  [ -n "$_md_pin_name" ] && _md_pin="${_md_pin}
-ANTHROPIC_DEFAULT_FABLE_MODEL_NAME=\"$_md_pin_name\""
-  _md_pin_caps="$(models_env_get "$1" ANTHROPIC_DEFAULT_FABLE_MODEL_SUPPORTED_CAPABILITIES || true)"
-  [ -n "$_md_pin_caps" ] && _md_pin="${_md_pin}
-ANTHROPIC_DEFAULT_FABLE_MODEL_SUPPORTED_CAPABILITIES=\"$_md_pin_caps\""
-  _md_pin="${_md_pin}
-ANTHROPIC_DEFAULT_FABLE_MODEL_PIN=\"1\""
-  printf '%s\n' "$_md_pin"
 }
 
 # Echoes the CORTI_EXPERIMENTAL line for models.env, or nothing. When set, the gateway's
@@ -227,29 +200,10 @@ models_configure() {
 
   # Callers set the repo root before sourcing: CC_REPO_DIR from setup.sh, REPO from the tests.
   _md_js="${CC_REPO_DIR:-${REPO:-.}}/lib/models.mjs"
-  # Pass the preserved pin + its old window so --fresh cannot shrink the pin ceiling.
-  _md_pin_id=""
-  _md_prev_win=""
-  if [ -f "$_md_file" ] && [ "$(models_env_get "$_md_file" ANTHROPIC_DEFAULT_FABLE_MODEL_PIN || true)" = "1" ]; then
-    _md_pin_id="$(models_env_get "$_md_file" ANTHROPIC_DEFAULT_FABLE_MODEL || true)"
-    _md_prev_win="$(models_env_get "$_md_file" CLAUDE_CODE_MAX_CONTEXT_TOKENS || true)"
-  fi
-  if [ -n "$_md_pin_id" ]; then
-    _md_env="$(node "$_md_js" "$_md_catalog" "$_md_pin_id" "${_md_prev_win:-0}")" ||
-      { CC_MODELS_FAIL=models_parse_failed; return 1; }
-  else
-    _md_env="$(node "$_md_js" "$_md_catalog")" || { CC_MODELS_FAIL=models_parse_failed; return 1; }
-  fi
-
-  # Re-inject the pinned fable block (read from $_md_file before overwrite), replacing what
-  # the auto-ranker emitted; otherwise dedupe against the live backend.
-  _md_pin="$(models_fable_pin "$_md_file")"
-  if [ -n "$_md_pin" ]; then
-    _md_env="$(printf '%s\n' "$_md_env" | grep -v '^ANTHROPIC_DEFAULT_FABLE_MODEL'
-    printf '%s\n' "$_md_pin")"
-  else
-    _md_env="$(models_dedupe_fable "$_md_env")"
-  fi
+  # A detection starts from scratch: no tier choice, pinned or not, survives it. Choosing a
+  # model per tier is the picker's job (models_pick); only the opt-in settings below carry over.
+  _md_env="$(node "$_md_js" "$_md_catalog")" || { CC_MODELS_FAIL=models_parse_failed; return 1; }
+  _md_env="$(models_dedupe_fable "$_md_env")"
 
   # Read before overwrite so --fresh keeps an existing CORTI_EXPERIMENTAL.
   _md_env="$(printf '%s\n%s' "$_md_env" "$(models_experimental_line "$_md_exp" "$_md_file")")"

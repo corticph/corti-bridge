@@ -308,7 +308,7 @@ check "pick: uw opt-out survives the picker" \
 rm -rf "$_pickle_dir"
 unset PICK_CATALOG_JSON _pickle_dir
 
-# --- models_configure: a pinned fable keeps its exported window across --fresh ---
+# --- models_configure: --fresh starts from scratch, a pinned fable included ---
 _pindir="$(mktemp -d)"
 cat >"$_pindir/models.env" <<'PINENV'
 ANTHROPIC_DEFAULT_FABLE_MODEL="corti-s1-mega"
@@ -322,13 +322,13 @@ models_fingerprint() { :; }
 ( umask 022; CORTI_PROXY_CONFIG_DIR="$_pindir" CORTI_BEARER=dummy CORTI_BASE_URL=https://example.invalid \
   models_configure "$_pindir" 1 0 ) >/dev/null 2>&1
 check "write: models.env keeps the umask mode, not mktemp's 0600" "$(ls -l "$_pindir/models.env" | cut -c1-10)" "-rw-r--r--"
-check "pin: pin id survives the refresh" \
-  "$(models_env_get "$_pindir/models.env" ANTHROPIC_DEFAULT_FABLE_MODEL)" "corti-s1-mega"
-check "pin: pin flag still set" \
-  "$(models_env_get "$_pindir/models.env" ANTHROPIC_DEFAULT_FABLE_MODEL_PIN)" "1"
-check "pin: exported window keeps the pin ceiling" \
-  "$(models_env_get "$_pindir/models.env" CLAUDE_CODE_MAX_CONTEXT_TOKENS)" "1048576"
-check "pin: auto-ranked tiers re-emit fresh" \
+check "fresh: a pinned fable is not carried over" \
+  "$(models_env_get "$_pindir/models.env" ANTHROPIC_DEFAULT_FABLE_MODEL)" ""
+check "fresh: no pin flag survives" \
+  "$(grep -c '_PIN=' "$_pindir/models.env" || :)" "0"
+check "fresh: the window comes from the catalog alone" \
+  "$(models_env_get "$_pindir/models.env" CLAUDE_CODE_MAX_CONTEXT_TOKENS)" "262144"
+check "fresh: auto-ranked tiers re-emit fresh" \
   "$(models_env_get "$_pindir/models.env" ANTHROPIC_DEFAULT_OPUS_MODEL)" "corti-s1"
 rm -rf "$_pindir"
 
@@ -550,8 +550,8 @@ EOF
   check "pkg: setup accepts hand-edited unquoted values" "$(printf '%s' "$_pk_out" | _pk_field ok)" "true"
   cp "$_pk/models.good" "$_pk/home/.corti-bridge/models.env"
 
-  # --fresh means what ./setup.sh --fresh means: re-detect (a broken file included), keep a fable
-  # pin, re-rank the other tiers, and re-ask the profile, which --json answers with ~/.claude.
+  # --fresh means what ./setup.sh --fresh means: re-detect from scratch (a broken file included,
+  # no pin kept) and re-ask the profile, which --json answers with ~/.claude.
   { cat "$_pk/models.good"; printf 'CORTI_FOR'; } >"$_pk/home/.corti-bridge/models.env"
   _pk_out="$(_pk_setup ok --fresh)" || :
   check "pkg: setup --fresh repairs a truncated models.env" \
@@ -562,9 +562,9 @@ EOF
   printf 'CLAUDE_CONFIG_DIR="%s"\n' "$_pk/custom-profile" >"$_pk/home/.corti-bridge/profile.env"
   _pk_out="$(_pk_setup ok --fresh)" || :
   _pk_mf="$_pk/home/.corti-bridge/models.env"
-  check "pkg: setup --fresh keeps the fable pin" \
-    "$(models_env_get "$_pk_mf" ANTHROPIC_DEFAULT_FABLE_MODEL):$(models_env_get "$_pk_mf" ANTHROPIC_DEFAULT_FABLE_MODEL_PIN)" "corti-s1-pinned:1"
-  check "pkg: setup --fresh re-ranks the other tiers" "$(models_env_get "$_pk_mf" ANTHROPIC_DEFAULT_OPUS_MODEL_PIN)" ""
+  check "pkg: setup --fresh drops a pinned fable" \
+    "$(models_env_get "$_pk_mf" ANTHROPIC_DEFAULT_FABLE_MODEL):$(models_env_get "$_pk_mf" ANTHROPIC_DEFAULT_FABLE_MODEL_PIN)" ":"
+  check "pkg: setup --fresh drops every pin" "$(grep -c '_PIN=' "$_pk_mf" || :)" "0"
   check "pkg: setup --fresh --json resets the profile like ./setup.sh --fresh --yes" \
     "$(models_env_get "$_pk/home/.corti-bridge/profile.env" CLAUDE_CONFIG_DIR)" "$_pk/home/.claude"
   cp "$_pk/models.good" "$_pk_mf"

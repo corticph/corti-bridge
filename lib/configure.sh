@@ -209,8 +209,8 @@ Usage: corti-bridge setup [--yes] [--json] [--fresh] [--experimental]
   --yes           Never prompt: the recommended profile (~/.claude), detect models
   --json          Print one JSON result object on stdout (implies --yes); progress
                   stays on stderr
-  --fresh         Re-detect models from Corti and re-ask the profile choice, ignoring
-                  the existing models.env and profile.env (a pinned fable tier is kept)
+  --fresh         Re-detect models from Corti and re-ask the profile choice, starting
+                  from scratch: no pinned tier is kept
   --experimental  Include beta models when detecting (first run, or with --fresh)
 
 Never edits PATH or shell startup files. Re-running without --fresh keeps the existing

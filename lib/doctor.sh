@@ -660,13 +660,11 @@ _d_deep_probe() {
                 _d_report WARN deep "Corti /models returned 200 with an empty body — catalog cross-check skipped" ""
             elif [ -f "$_d_CORTI_DIR/models.env" ]; then
                 _d_dp_misses=''
-                # Deliberately pinned tiers are exempt: pinned-but-out-of-catalog is a
-                # legal state (a pin survives --fresh by design), not staleness.
+                # Pinned tiers are checked too: a pin is a picker choice from this same catalog
+                # scope, and no pin survives --fresh, so a missing id is stale either way.
                 for _d_dp_tier in FABLE OPUS SONNET HAIKU; do
                     _d_dp_tid=$(models_env_get "$_d_CORTI_DIR/models.env" "ANTHROPIC_DEFAULT_${_d_dp_tier}_MODEL" || true)
                     case "$_d_dp_tid" in '') continue ;; esac
-                    _d_dp_pin=$(models_env_get "$_d_CORTI_DIR/models.env" "ANTHROPIC_DEFAULT_${_d_dp_tier}_MODEL_PIN" || true)
-                    case "$_d_dp_pin" in 1) continue ;; esac
                     if ! grep -qF "\"$_d_dp_tid\"" "$_d_dp_body"; then
                         _d_dp_misses="$_d_dp_misses ${_d_dp_tier}=${_d_dp_tid}"
                     fi

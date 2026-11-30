@@ -75,7 +75,7 @@ A tier takes the first `[size, speed]` shape it can fill from an explicit shape 
 
 Sorting rather than scanning keeps every pick independent of the order the API returned. An unfilled tier borrows the one above it; nothing sits above opus, so it takes the roomiest model by context window. A fable that only repeats opus is not a tier — but a name comparison is not enough to tell (see [the fingerprint probe](#the-fingerprint-probe)).
 
-`CLAUDE_CODE_MAX_CONTEXT_TOKENS` is derived from the roomiest resolved tier — the harness enforces one global context ceiling, so a fable pinned to a longer-window model lifts it even when opus ranked shorter. Not hardcoded. The gateway's own overflow backstop is a separate fixed constant that does *not* follow the mapping; it only catches absurd bodies, because upstream's 400 is authoritative for whichever model was actually called.
+`CLAUDE_CODE_MAX_CONTEXT_TOKENS` is derived from the roomiest resolved tier — the harness enforces one global context ceiling, so a fable picked with a longer-window model lifts it even when opus ranked shorter. Not hardcoded. The gateway's own overflow backstop is a separate fixed constant that does *not* follow the mapping; it only catches absurd bodies, because upstream's 400 is authoritative for whichever model was actually called.
 
 ### Capability derivation
 
@@ -100,7 +100,7 @@ A fable that would only repeat the opus pick is dropped, and a name comparison i
 
 ### Changing the mapping
 
-Edit `models.env` directly — hand edits stick until the next `--fresh` overwrites the file — or re-detect:
+Edit `models.env` directly — hand edits stick until the next `--fresh` overwrites the file — or re-detect from scratch (no earlier choice or pin carries over; the experimental, forward-thinking and window-enforcement settings do):
 
 ```bash
 ./setup.sh --fresh                    # GA models only
@@ -119,9 +119,9 @@ corti-bridge models --reset           # clear all pins and re-rank from scratch
 
 The picker fetches the catalog on the spot and writes `models.env` with a `_PIN=1` line for any tier you changed; pressing Enter keeps the auto-rank pick and unpins. Its candidate lists come from the same `lib/models.mjs` as the ranker, so the menu and the auto-rank can't drift.
 
-### Pinning the fable tier
+### Pins
 
-You can pin the fable tier by hand: add `ANTHROPIC_DEFAULT_FABLE_MODEL_PIN="1"` to `models.env` beside the `ANTHROPIC_DEFAULT_FABLE_MODEL` you want (`_NAME` and `_SUPPORTED_CAPABILITIES` ride along if present). A pinned model is carried through verbatim — it survives `--fresh`, bypasses the duplicate check, and doesn't need to be in the catalog at all. It's the one hand-added line a refresh preserves.
+A pin (`_PIN="1"` beside a tier) marks a model you chose in the picker rather than one the ranker picked; `corti-bridge models` shows it as "(pinned)". It lasts until the next detection: `--fresh` and `models --reset` both start from scratch, so to keep a choice across a refresh, pick it again in `corti-bridge models`. To use a model as fable, pick it there (`--experimental` lists beta models too).
 
 ## Claude Code profile
 
@@ -412,6 +412,6 @@ Exit code 0 means `ok: true`; 1 means not ready, and `reason` says why:
 | `install_broken` | a file the setup verb needs is missing from the install (reduced object); reinstall |
 | `internal` | the run died without naming a reason |
 
-Re-running is safe and is the retry path for network and credential reasons: an existing `profile.env` and `models.env` are kept byte for byte, pins included (`models_written: false`, `models_present: true`), so a run that stopped at `models_unreachable` completes on the next try. `models_incomplete` is the exception: the kept file is the problem. `--fresh` re-detects models and re-asks the profile, exactly as `./setup.sh --fresh` does: a pinned fable tier is kept, the other tiers are re-ranked, and under `--yes`/`--json` the profile goes back to `~/.claude`. To pick a model per tier, use `corti-bridge models`. The network steps are bounded (about 55 seconds worst case), so give the process at least a minute. A killed run still prints its one object, with `reason: "interrupted"`. A signal sent to the shell alone is handled once the network call in flight returns (up to 20 seconds); signalling the process group ends it at once. Treat success as exit 0 with `ok: true`.
+Re-running is safe and is the retry path for network and credential reasons: an existing `profile.env` and `models.env` are kept byte for byte, pins included (`models_written: false`, `models_present: true`), so a run that stopped at `models_unreachable` completes on the next try. `models_incomplete` is the exception: the kept file is the problem. `--fresh` re-detects models from scratch and re-asks the profile, exactly as `./setup.sh --fresh` does: no pinned tier is kept, and under `--yes`/`--json` the profile goes back to `~/.claude`. To pick a model per tier, use `corti-bridge models`. The network steps are bounded (about 55 seconds worst case), so give the process at least a minute. A killed run still prints its one object, with `reason: "interrupted"`. A signal sent to the shell alone is handled once the network call in flight returns (up to 20 seconds); signalling the process group ends it at once. Treat success as exit 0 with `ok: true`.
 
 `corti-bridge doctor` exits 0 when every check is OK, 1 with warnings, and 2 with failures. A fresh install warns until the first launch starts a gateway, so callers should treat only 2 as broken.
