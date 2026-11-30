@@ -402,6 +402,7 @@ Exit code 0 means `ok: true`; 1 means not ready, and `reason` says why:
 | `credentials_rejected` | `/models` answered 401 or 400 (`http_status` says which) |
 | `models_http_error` | `/models` answered another non-200 status (`http_status`) |
 | `models_parse_failed` | the catalog came back but could not be ranked |
+| `profile_write_failed` | `profile.env` could not be written (read-only file, or a directory in its place) |
 | `models_write_failed` | `models.env` could not be written; any previous file is left as it was |
 | `models_incomplete` | an existing `models.env` won't load (a launch sources it) or lacks a tier; setup leaves it alone, so a rerun can't fix it: run `corti-bridge models --reset` (this clears pinned tiers) |
 | `claude_missing` | configuration finished, but `claude` is not on `PATH`, so nothing can launch yet |

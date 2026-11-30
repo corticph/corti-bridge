@@ -544,6 +544,15 @@ EOF
   check "pkg: setup accepts hand-edited unquoted values" "$(printf '%s' "$_pk_out" | _pk_field ok)" "true"
   cp "$_pk/models.good" "$_pk/home/.corti-bridge/models.env"
 
+  # A profile.env that can't be written is a failure, not profile_written:true.
+  mv "$_pk/home/.corti-bridge/profile.env" "$_pk/profile.good"
+  mkdir "$_pk/home/.corti-bridge/profile.env"
+  _pk_out="$(_pk_setup 000)" && _pk_rc=0 || _pk_rc=$?
+  check "pkg: setup unwritable profile.env exits 1" "$_pk_rc" "1"
+  check "pkg: setup unwritable profile.env reason" "$(printf '%s' "$_pk_out" | _pk_field reason):$(printf '%s' "$_pk_out" | _pk_field profile_written)" '"profile_write_failed":false'
+  rmdir "$_pk/home/.corti-bridge/profile.env"
+  mv "$_pk/profile.good" "$_pk/home/.corti-bridge/profile.env"
+
   # A caller's timeout kill (SIGTERM) mid-fetch must never read as success: one object, ok:false.
   rm -rf "$_pk/home/.corti-bridge"
   # A plain command, not _pk_env: a backgrounded function runs in a subshell, and $! would be that.

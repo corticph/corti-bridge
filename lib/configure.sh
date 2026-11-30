@@ -91,13 +91,20 @@ configure_profile() {
   # A typo is otherwise invisible until Claude Code starts up against an empty profile.
   [ -d "$_cc_dir" ] || ui_detail "$(ui_tilde "$_cc_dir") does not exist yet - Claude Code will create it"
 
-  mkdir -p "$CC_STATE_DIR"
-  if [ -n "${CC_PROFILE_HINT:-}" ]; then
-    printf '# Written by %s. To change: %s.\nCLAUDE_CONFIG_DIR="%s"\n' \
-      "$CC_SETUP_CMD" "$CC_PROFILE_HINT" "$_cc_dir" >"$_cc_pf"
-  else
-    printf '# Written by setup.sh. Run ./setup.sh --fresh to change.\nCLAUDE_CONFIG_DIR="%s"\n' \
-      "$_cc_dir" >"$_cc_pf"
+  # Callers may have set -e suspended (setup verb), so a failed write must return its own failure.
+  _cc_pf_ok=0
+  if mkdir -p "$CC_STATE_DIR"; then
+    if [ -n "${CC_PROFILE_HINT:-}" ]; then
+      printf '# Written by %s. To change: %s.\nCLAUDE_CONFIG_DIR="%s"\n' \
+        "$CC_SETUP_CMD" "$CC_PROFILE_HINT" "$_cc_dir" >"$_cc_pf" && _cc_pf_ok=1
+    else
+      printf '# Written by setup.sh. Run ./setup.sh --fresh to change.\nCLAUDE_CONFIG_DIR="%s"\n' \
+        "$_cc_dir" >"$_cc_pf" && _cc_pf_ok=1
+    fi
+  fi
+  if [ "$_cc_pf_ok" != 1 ]; then
+    ui_warn "couldn't write $(ui_tilde "$_cc_pf")"
+    return 1
   fi
   CC_PROFILE_WROTE=1
   ui_detail "using $(ui_tilde "$_cc_dir")"
@@ -186,6 +193,9 @@ configure_json_emit() {
 # $1 = 128 + signal number, the status a default kill would have exited with.
 configure_json_signal() {
   CC_REASON=interrupted
+  # A kill between mktemp and mv would otherwise leave models.env.XXXXXX in the state dir.
+  [ -z "${_md_tmp:-}" ] || rm -f "$_md_tmp"
+  [ -z "${_MD_STATUS_FILE:-}" ] || rm -f "$_MD_STATUS_FILE"
   exit "$1"
 }
 
@@ -228,6 +238,7 @@ configure_run_verb() {
   done
   if [ "$_cf_json" = 1 ]; then
     # Anything a lib or child writes to stdout lands on stderr; the result alone goes to fd 3.
+    # Children inherit fd 3, so a long-lived child would hold the caller's stdout open; none is.
     exec 3>&1 1>&2
     _CF_EMITTED=0
     _CF_DONE=0
@@ -301,7 +312,10 @@ configure_run_verb() {
   fi
 
   ui_step "Claude Code profile"
-  configure_profile
+  if ! configure_profile; then
+    CC_REASON=profile_write_failed
+    return 1
+  fi
   CC_PROFILE_DIR="$(models_env_get "$CC_STATE_DIR/profile.env" CLAUDE_CONFIG_DIR 2>/dev/null || true)"
 
   ui_step "Configuring models"
