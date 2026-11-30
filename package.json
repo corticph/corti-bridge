@@ -1,0 +1,31 @@
+{
+  "name": "@corti/bridge",
+  "version": "0.0.0-development",
+  "description": "Run Claude Code on Corti's models through a local gateway.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/corticph/corti-bridge.git"
+  },
+  "bin": {
+    "corti-bridge": "bin/corti-bridge"
+  },
+  "files": [
+    "bin/corti-bridge",
+    "gateway.mjs",
+    "translate.mjs",
+    "lib",
+    "GUIDE.md"
+  ],
+  "os": [
+    "darwin",
+    "linux"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": false
+  }
+}

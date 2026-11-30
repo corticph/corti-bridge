@@ -26,6 +26,56 @@ unset _rsd_new 2>/dev/null || true
 # stays single-var: setup.sh's sed and doctor.sh's `[^}]*` regex match that form.
 : "${CORTI_PROXY_DIR:=${CC_PROXY_DIR:-}}"
 PROXY_DIR="${CORTI_PROXY_DIR:-/path/to/corti-bridge}"  # setup.sh rewrites this to the real clone path at install time
+
+# Physical root (bin/..) of the running wrapper, following symlinks by hand: npm installs the bin
+# as a relative symlink and BSD readlink has no -f. $1 is the caller's $0 (zsh rebinds $0 in functions).
+_self_dir() {
+    _sd_p="$1"
+    case "$_sd_p" in
+        */*) ;;
+        *)
+            if [ -f "$_sd_p" ]; then _sd_p="./$_sd_p"
+            else _sd_p="$(command -v -- "$_sd_p" 2>/dev/null || true)"; fi
+            ;;
+    esac
+    [ -n "$_sd_p" ] || return 0
+    _sd_n=0
+    while [ -L "$_sd_p" ] && [ "$_sd_n" -lt 40 ]; do
+        _sd_t="$(readlink "$_sd_p" 2>/dev/null || true)"
+        [ -n "$_sd_t" ] || return 0
+        case "$_sd_t" in
+            /*) _sd_p="$_sd_t" ;;
+            *) _sd_p="$(dirname -- "$_sd_p")/$_sd_t" ;;
+        esac
+        _sd_n=$((_sd_n + 1))
+    done
+    [ "$_sd_n" -lt 40 ] || return 0
+    (CDPATH= cd -P -- "$(dirname -- "$_sd_p")/.." 2>/dev/null && pwd -P) || true
+}
+# An unbaked wrapper (npm install, or bin/ run straight from a clone) locates its own tree.
+if [ "$PROXY_DIR" = /path/to/corti-bridge ]; then
+    _sd="$(_self_dir "$0")"
+    if [ -n "$_sd" ] && [ -f "$_sd/gateway.mjs" ]; then PROXY_DIR="$_sd"; fi
+    unset _sd
+fi
+unset -f _self_dir 2>/dev/null || true
+unset _sd_p _sd_n _sd_t 2>/dev/null || true
+
+# Same .git test update and doctor already make, so the mode can never disagree with them.
+if [ -d "$PROXY_DIR/.git" ]; then
+    INSTALL_MODE=clone
+elif [ -f "$PROXY_DIR/package.json" ] && [ -f "$PROXY_DIR/gateway.mjs" ]; then
+    INSTALL_MODE=package
+else
+    INSTALL_MODE=unknown
+fi
+
+# A top-level string field of package.json — the one place the package name and version live.
+pkg_field() {
+    sed -n "s/^[[:space:]]*\"$1\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p" \
+        "$PROXY_DIR/package.json" 2>/dev/null | head -1
+}
+
 PORT="${CORTI_PORT:-4192}"
 GATEWAY="http://${CORTI_HOST:-127.0.0.1}:$PORT"
 # Per-port, so stopping one gateway cannot take down another started from the same clone.
@@ -98,7 +148,9 @@ gateway_start() {
         echo "corti-bridge: run ./setup.sh from your clone to install the wrapper, or set CORTI_PROXY_DIR to the clone path" >&2
         exit 1
     fi
-    CORTI_BUILD_ID="$(build_id)" CORTI_CRED_ID="$(cred_id)" \
+    # The advisor child is spawned by bare name from the gateway's PATH; bin/ holds only this
+    # wrapper, so the child always runs from the install that started the gateway.
+    PATH="$PROXY_DIR/bin:$PATH" CORTI_BUILD_ID="$(build_id)" CORTI_CRED_ID="$(cred_id)" \
         nohup node "$PROXY_DIR/gateway.mjs" >> "$CORTI_DIR/gateway.log" 2>&1 &
     # Temp-then-move so a concurrent reader never sees a half-written pid.
     printf '%s' "$!" > "$PID_FILE.tmp" && mv "$PID_FILE.tmp" "$PID_FILE"
@@ -232,6 +284,15 @@ update_notice() {
 # --stop / --restart bypass the credential and claude-installed guards: --stop needs
 # neither; --restart needs creds but not claude.
 case "${1:-}" in
+    --version)
+        _cc_v="$(pkg_field version)"
+        if [ -z "$_cc_v" ]; then
+            echo "corti-bridge: version unknown (no package.json at $PROXY_DIR)" >&2
+            exit 1
+        fi
+        printf '%s\n' "$_cc_v"
+        exit 0
+        ;;
     --stop)
         mkdir -p "$CORTI_DIR"
         if gateway_stop; then
@@ -244,6 +305,11 @@ case "${1:-}" in
     update|--update|upgrade)
         # No creds, no claude. Claims what used to exec `claude update`; the binary
         # updater stays reachable as a plain `claude update`.
+        if [ "$INSTALL_MODE" = package ]; then
+            echo "corti-bridge: installed from npm ($(pkg_field version)); update with:" >&2
+            echo "  npm i -g $(pkg_field name)@latest" >&2
+            exit 0
+        fi
         if [ -f "$PROXY_DIR/lib/update.sh" ]; then
             . "$PROXY_DIR/lib/update.sh"
             shift
@@ -295,6 +361,31 @@ case "${1:-}" in
         shift
         doctor_run "$@"
         exit $?
+        ;;
+    setup)
+        # Configure only: an npm install has no wrapper to copy and no PATH to edit, and a caller
+        # like corti-cli runs this headless right after installing. Creds come from the env.
+        if [ ! -f "$PROXY_DIR/lib/configure.sh" ]; then
+            echo "corti-bridge: setup needs the full lib (run ./setup.sh from your clone first, or set CORTI_PROXY_DIR)" >&2
+            exit 1
+        fi
+        CC_REPO_DIR="$PROXY_DIR"
+        CC_STATE_DIR="$CORTI_DIR"
+        CC_SETUP_CMD="corti-bridge setup"
+        CC_REFRESH_CMD="corti-bridge models --reset"
+        CC_PROFILE_HINT="edit $CORTI_DIR/profile.env"
+        CC_FATAL_FOOTER="Nothing was configured."
+        CC_VERSION="$(pkg_field version)"
+        export CC_REPO_DIR
+        . "$PROXY_DIR/lib/ui.sh"
+        . "$PROXY_DIR/lib/preflight.sh"
+        . "$PROXY_DIR/lib/models.sh"
+        . "$PROXY_DIR/lib/profile.sh"
+        . "$PROXY_DIR/lib/configure.sh"
+        shift
+        _cc_rc=0
+        configure_run_verb "$@" || _cc_rc=$?
+        exit "$_cc_rc"
         ;;
     models)
         # The interactive model picker. Needs creds (like --restart) but not claude or a gateway
@@ -365,6 +456,8 @@ corti-bridge — Claude Code on Corti models.
 
 Usage: corti-bridge [--anthropic] [args passed to claude]
        corti-bridge --stop
+       corti-bridge --version
+       corti-bridge setup [--yes] [--json] [--experimental]
        corti-bridge restart
        corti-bridge doctor [--deep]
        corti-bridge models [--experimental] [--reset]
@@ -375,9 +468,13 @@ Usage: corti-bridge [--anthropic] [args passed to claude]
   (default)    Start the gateway if needed, then launch claude
   --anthropic  Use Corti's /anthropic pass-through mode (default: openai translator)
   --stop       Stop the gateway and exit
+  --version    Print the corti-bridge version
+  setup        Check dependencies and credentials, choose the Claude Code profile, and
+               detect Corti's models (never edits PATH or shell files; --json for scripts)
   restart      Stop then start the gateway and exit (needs CORTI_BEARER/CORTI_BASE_URL)
   update       Pull origin/main, re-deploy the wrapper if it changed, and say what
-               applies when (never restarts a running gateway; --dry-run just reports)
+               applies when (never restarts a running gateway; --dry-run just reports).
+               An npm install prints the npm command instead
   upgrade      Alias for update
   doctor       Run diagnostics on the install, gateway, and state (no creds needed)
   doctor --deep  Also probe Corti's /models endpoint (active; needs CORTI_BEARER)

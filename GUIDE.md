@@ -16,6 +16,8 @@ This is a reference, not a tutorial. For install and run, see the [README](READM
 - [Known degradations (openai mode)](#known-degradations-openai-mode)
 - [`anthropic` mode](#anthropic-mode)
 - [PATH and uninstalling](#path-and-uninstalling)
+- [Install modes](#install-modes)
+- [Scripted setup](#scripted-setup)
 
 ## The translation layer
 
@@ -351,3 +353,59 @@ Nothing it writes takes effect in the terminal you ran it from — a script can'
 ```
 
 removes the wrapper and the PATH block. It leaves `~/.corti-bridge` alone, since that's your model mapping and profile choice, and prints the path so you can delete it yourself.
+
+An npm install writes nothing outside npm's prefix and `~/.corti-bridge`: `npm rm -g @corti/bridge` removes it, and the state directory stays for the same reason.
+
+## Install modes
+
+The same tree ships two ways, and the wrapper works out which one it is running from at startup:
+
+| | clone | npm package |
+|---|---|---|
+| Install | `./setup.sh` copies `bin/corti-bridge` to `~/.local/bin`, baking the clone path into `PROXY_DIR` | `npm i -g @corti/bridge` links the bin into npm's prefix |
+| Configure | `./setup.sh` (same run) | `corti-bridge setup` |
+| Update | `corti-bridge update` (git pull) | `npm i -g @corti/bridge@latest`; `corti-bridge update` prints that command |
+| Update notice | once a day, commits behind `main` | none |
+| Uninstall | `./setup.sh --uninstall` | `npm rm -g @corti/bridge` |
+
+- **Finding the code.** `PROXY_DIR` comes from `CORTI_PROXY_DIR` if set, then the path `setup.sh` baked in, then the wrapper's own location: it follows `$0` through symlinks (npm's bin is a relative symlink) and takes the physical directory above `bin/`. Running `bin/corti-bridge` straight from a clone therefore works without `setup.sh`.
+- **The mode** is `clone` when that directory has a `.git`, `package` when it has `package.json` and no `.git`. That is the same test the update check and doctor already made, so `npm link` of a clone behaves as a clone.
+- **One gateway, shared state.** Both modes use port 4192, the same pid file, and `~/.corti-bridge`. With a clone and an npm install both on `PATH`, whichever comes first runs, and once their code differs each launch sees the other's gateway as a stale build and restarts it, dropping that install's live sessions. Keep one install; `doctor` lists every `corti-bridge` on `PATH`. The same applies to npm installs under two Node versions (nvm, fnm): each version has its own copy and its own bin directory.
+- **The advisor child runs from the gateway's own install.** The gateway spawns it as a bare `corti-bridge`, so the wrapper puts `$PROXY_DIR/bin` first on the gateway's `PATH`. That directory holds only the unbaked wrapper, which resolves to the same tree whichever install, Node version, or `PATH` the user has since moved to.
+- **Upgrading under a running gateway.** The gateway holds its code in memory; `npm i -g` replaces the files underneath it. The next launch sees a new build fingerprint and restarts it. Until then a session keeps the old code, and an advisor consult started while npm is mid-replace can fail once.
+- **Versions.** `corti-bridge --version` prints `package.json`'s version. Releases set it at publish time; a clone reports the placeholder `0.0.0-development`.
+
+## Scripted setup
+
+`corti-bridge setup --json` is for tools that install the bridge and configure it headless (corti-cli does). It is the configure half of `./setup.sh`: dependency and credential checks, the Claude Code profile (`~/.claude`, the `--yes` default), and model detection into `models.env`. It never edits `PATH` or shell files and never prompts: `--json` implies `--yes`, and nothing reads a terminal. Credentials come only from `CORTI_BEARER` and `CORTI_BASE_URL` in its environment; the bearer is never printed.
+
+Progress goes to stderr. Stdout carries exactly one JSON object, also when a check aborts the run:
+
+```json
+{"ok":false,"reason":"models_unreachable","version":"1.2.0","install_mode":"package",
+ "claude_found":true,"creds":true,"missing":[],"http_status":null,
+ "models_written":false,"models_present":false,"models_file":"/home/me/.corti-bridge/models.env",
+ "profile_written":true,"profile_dir":"/home/me/.claude",
+ "profile_file":"/home/me/.corti-bridge/profile.env","state_dir":"/home/me/.corti-bridge"}
+```
+
+Exit code 0 means `ok: true`; 1 means not ready, and `reason` says why:
+
+| reason | meaning |
+|---|---|
+| `creds_missing` | `CORTI_BEARER` or `CORTI_BASE_URL` unset (`missing` names which); nothing written |
+| `base_url_invalid` | `CORTI_BASE_URL` is not `https://ai.<env>.corti.app/v1`; nothing written |
+| `node_missing`, `node_too_old`, `curl_missing` | a hard dependency is absent; nothing written |
+| `root_refused` | run as root (would leave root-owned state); `CORTI_ALLOW_ROOT=1` overrides |
+| `state_dir_unwritable` | `~/.corti-bridge` (or `CORTI_PROXY_CONFIG_DIR`) can't be created or written |
+| `models_unreachable` | Corti's `/models` did not answer (network, VPN, DNS) |
+| `credentials_rejected` | `/models` answered 401 or 400 (`http_status` says which) |
+| `models_http_error` | `/models` answered another non-200 status (`http_status`) |
+| `models_parse_failed` | the catalog came back but could not be ranked |
+| `claude_missing` | configuration finished, but `claude` is not on `PATH`, so nothing can launch yet |
+| `usage` | unknown option |
+| `internal` | the run died without naming a reason |
+
+Re-running is safe and is the retry path: an existing `profile.env` and `models.env` are kept byte for byte, pins included (`models_written: false`, `models_present: true`), so a run that stopped at `models_unreachable` completes on the next try. To re-rank models, use `corti-bridge models`. The network steps are bounded (about 55 seconds worst case), so give the process at least a minute.
+
+`corti-bridge doctor` exits 0 when every check is OK, 1 with warnings, and 2 with failures. A fresh install warns until the first launch starts a gateway, so callers should treat only 2 as broken.

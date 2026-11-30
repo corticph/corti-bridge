@@ -384,6 +384,141 @@ _wle_uw="$(CORTI_DIR="$_wle_dir" CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORC
 check "wle: unknown-window skip exported verbatim" "$_wle_uw" "1"
 rm -rf "$_wle_dir"
 
+# --- Packaged mode: npm pack -> scratch-prefix global install -> the corti-cli contract ---
+# Exercises the wrapper through npm's relative bin symlink, never the real prefix or HOME.
+if ! command -v npm >/dev/null 2>&1; then
+  printf 'skip packaged mode (npm not installed)\n'
+else
+  _pk="$SCRATCH/pkg"
+  mkdir -p "$_pk/tgz" "$_pk/home" "$_pk/bin" "$_pk/stubs"
+  _pk_npm() { HOME="$_pk/home" npm_config_cache="$_pk/npm-cache" npm "$@" --no-audit --no-fund --loglevel=error; }
+  _pk_tgz="$(cd "$REPO" && _pk_npm pack --pack-destination "$_pk/tgz" 2>/dev/null | tail -1)"
+  _pk_list="$(tar -tzf "$_pk/tgz/$_pk_tgz" 2>/dev/null || true)"
+  _pk_has() { case "$_pk_list" in *"package/$1"*) echo yes ;; *) echo no ;; esac; }
+  check "pkg: tarball ships the gateway" "$(_pk_has gateway.mjs)" "yes"
+  check "pkg: tarball ships the configure lib" "$(_pk_has lib/configure.sh)" "yes"
+  check "pkg: tarball ships the prompt files" "$(_pk_has lib/advisor-prompt.txt)" "yes"
+  check "pkg: tarball leaves out tests" "$(_pk_has test/)" "no"
+  check "pkg: tarball leaves out setup.sh" "$(_pk_has setup.sh)" "no"
+  _pk_npm install -g --prefix "$_pk/prefix" "$_pk/tgz/$_pk_tgz" >/dev/null 2>&1 || :
+  B="$_pk/prefix/bin/corti-bridge"
+  [ -L "$B" ] && [ -x "$B" ] && _pk_link=yes || _pk_link=no
+  check "pkg: npm links an executable bin" "$_pk_link" "yes"
+
+  # A fixed, credential-free environment: nothing may leak in from the developer's shell.
+  _pk_env() {
+    env -u CORTI_BEARER -u CORTI_BASE_URL -u CORTI_PROXY_DIR -u CC_PROXY_DIR \
+      HOME="$_pk/home" SHELL=/bin/zsh CORTI_PROXY_CONFIG_DIR="$_pk/home/.corti-bridge" \
+      CORTI_PROXY_BIN_DIR="$_pk/bin" CORTI_PORT=45933 CORTI_NO_UPDATE_CHECK=1 NO_COLOR=1 "$@"
+  }
+  _pk_field() { node -e 'const o=JSON.parse(require("fs").readFileSync(0,"utf8"));process.stdout.write(JSON.stringify(o[process.argv[1]]))' "$1"; }
+
+  _pk_v="$(_pk_env "$B" --version 2>/dev/null || true)"
+  case "$_pk_v" in
+    [0-9]*.[0-9]*.[0-9]*) _pk_vok=yes ;;
+    *) _pk_vok="no ($_pk_v)" ;;
+  esac
+  check "pkg: --version prints a semver" "$_pk_vok" "yes"
+  check "pkg: --help lists setup" "$(_pk_env "$B" --help 2>/dev/null | grep -c '^       corti-bridge setup')" "1"
+  _pk_up="$(_pk_env "$B" update 2>&1)" && _pk_uprc=0 || _pk_uprc=$?
+  check "pkg: update exits 0" "$_pk_uprc" "0"
+  case "$_pk_up" in *"npm i -g @corti/bridge@latest"*) _pk_upok=yes ;; *) _pk_upok=no ;; esac
+  check "pkg: update names the npm command" "$_pk_upok" "yes"
+
+  _pk_doc="$(_pk_env "$B" doctor 2>/dev/null || true)"
+  check "pkg: doctor ok on wrapper" "$(printf '%s\n' "$_pk_doc" | grep -c '^\[OK\] *wrapper *npm package')" "1"
+  check "pkg: doctor no wrapper/proxy-dir FAIL" "$(printf '%s\n' "$_pk_doc" | grep -c '^\[FAIL\] *\(wrapper\|proxy-dir\)')" "0"
+  check "pkg: doctor no rc-block WARN" "$(printf '%s\n' "$_pk_doc" | grep -c '^\[WARN\] *rc-block')" "0"
+
+  # setup --json, no creds: one object, creds_missing, nothing written anywhere.
+  _pk_out="$(_pk_env "$B" setup --json </dev/null 2>/dev/null)" && _pk_rc=0 || _pk_rc=$?
+  check "pkg: setup no-creds exits 1" "$_pk_rc" "1"
+  check "pkg: setup no-creds reason" "$(printf '%s' "$_pk_out" | _pk_field reason)" '"creds_missing"'
+  check "pkg: setup no-creds names both vars" "$(printf '%s' "$_pk_out" | _pk_field missing)" '["CORTI_BEARER","CORTI_BASE_URL"]'
+  check "pkg: setup stdout is one line" "$(printf '%s\n' "$_pk_out" | grep -c .)" "1"
+  [ -e "$_pk/home/.corti-bridge" ] && _pk_sd=yes || _pk_sd=no
+  check "pkg: setup no-creds writes no state" "$_pk_sd" "no"
+
+  _pk_out="$(_pk_env CORTI_BEARER=x CORTI_BASE_URL=http://example.com "$B" setup --json </dev/null 2>/dev/null)" || :
+  check "pkg: setup bad base url reason" "$(printf '%s' "$_pk_out" | _pk_field reason)" '"base_url_invalid"'
+
+  # Stub curl and claude: the catalog fetch answers per STUB_CURL, so every outcome is offline.
+  cat >"$_pk/stubs/curl" <<'EOF'
+#!/bin/sh
+_out=''
+_url=''
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) _out="$2"; shift ;;
+    -w | -H | -d | --max-time) shift ;;
+    http*) _url="$1" ;;
+  esac
+  shift
+done
+case "$_url" in */models*) ;; *) exit 0 ;; esac
+case "${STUB_CURL:-ok}" in
+  000) printf '000'; exit 7 ;;
+  ok) printf '%s' "$STUB_CATALOG" >"$_out"; printf '200' ;;
+  *) printf '{}' >"$_out"; printf '%s' "$STUB_CURL" ;;
+esac
+EOF
+  printf '#!/bin/sh\necho "2.1.999 (Claude Code)"\n' >"$_pk/stubs/claude"
+  chmod +x "$_pk/stubs/curl" "$_pk/stubs/claude"
+  _pk_cat='{"data":[{"id":"corti-s1","max_input_tokens":1048576},{"id":"corti-s1-mini","max_input_tokens":262144},{"id":"corti-s1-mini-instant","max_input_tokens":262144}]}'
+  _pk_setup() {
+    _pk_env CORTI_BEARER=pk-secret-bearer CORTI_BASE_URL=https://ai.eu.corti.app/v1 \
+      PATH="$_pk/stubs:$PATH" STUB_CATALOG="$_pk_cat" STUB_CURL="$1" "$B" setup --json </dev/null 2>"$_pk/err"
+  }
+
+  _pk_out="$(_pk_setup 000)" || :
+  check "pkg: setup unreachable reason" "$(printf '%s' "$_pk_out" | _pk_field reason)" '"models_unreachable"'
+  check "pkg: setup unreachable still writes the profile" "$(printf '%s' "$_pk_out" | _pk_field profile_written)" "true"
+  rm -rf "$_pk/home/.corti-bridge"
+  _pk_out="$(_pk_setup 401)" || :
+  check "pkg: setup rejected reason" "$(printf '%s' "$_pk_out" | _pk_field reason)" '"credentials_rejected"'
+  check "pkg: setup rejected status" "$(printf '%s' "$_pk_out" | _pk_field http_status)" "401"
+  rm -rf "$_pk/home/.corti-bridge"
+  _pk_out="$(_pk_setup ok)" && _pk_rc=0 || _pk_rc=$?
+  check "pkg: setup success exits 0" "$_pk_rc" "0"
+  check "pkg: setup success ok" "$(printf '%s' "$_pk_out" | _pk_field ok)" "true"
+  check "pkg: setup success wrote models" "$(printf '%s' "$_pk_out" | _pk_field models_written)" "true"
+  check "pkg: setup success profile dir" "$(printf '%s' "$_pk_out" | _pk_field profile_dir)" "\"$_pk/home/.claude\""
+  check "pkg: setup never prints the bearer" "$(grep -c pk-secret-bearer "$_pk/err" || :)" "0"
+  check "pkg: setup opus tier" "$(models_env_get "$_pk/home/.corti-bridge/models.env" ANTHROPIC_DEFAULT_OPUS_MODEL)" "corti-s1"
+
+  # Rerun: user choices survive, even with Corti unreachable this time.
+  printf 'ANTHROPIC_DEFAULT_OPUS_MODEL_PIN="1"\n' >>"$_pk/home/.corti-bridge/models.env"
+  cp "$_pk/home/.corti-bridge/models.env" "$_pk/models.before"
+  _pk_out="$(_pk_setup 000)" && _pk_rc=0 || _pk_rc=$?
+  check "pkg: setup rerun exits 0" "$_pk_rc" "0"
+  check "pkg: setup rerun keeps models" "$(printf '%s' "$_pk_out" | _pk_field models_written):$(printf '%s' "$_pk_out" | _pk_field models_present)" "false:true"
+  cmp -s "$_pk/models.before" "$_pk/home/.corti-bridge/models.env" && _pk_same=yes || _pk_same=no
+  check "pkg: setup rerun leaves models.env byte-identical" "$_pk_same" "yes"
+
+  _pk_rcs=0
+  for _pk_rcf in .zshrc .bashrc .bash_profile .profile .config/fish/conf.d/corti-bridge.fish; do
+    [ -e "$_pk/home/$_pk_rcf" ] && _pk_rcs=$((_pk_rcs + 1))
+  done
+  check "pkg: no shell rc file written" "$_pk_rcs" "0"
+
+  # Configured state with creds set: only real problems may fail, never the install mode.
+  _pk_doc="$(_pk_env CORTI_BEARER=x CORTI_BASE_URL=https://ai.eu.corti.app/v1 PATH="$_pk/stubs:$PATH" "$B" doctor 2>/dev/null)" && _pk_rc=0 || _pk_rc=$?
+  [ "$_pk_rc" != 2 ] && _pk_d2=yes || _pk_d2="no ($(printf '%s\n' "$_pk_doc" | grep '^\[FAIL\]' | head -3))"
+  check "pkg: doctor on a configured npm install never exits 2" "$_pk_d2" "yes"
+
+  _pk_env "$B" --stop >/dev/null 2>&1 && _pk_rc=0 || _pk_rc=$?
+  check "pkg: --stop with no gateway exits 0" "$_pk_rc" "0"
+fi
+
+# --- Clone mode without setup.sh: the wrapper finds its own tree ---
+check "clone: bin/corti-bridge --version" "$(env -u CORTI_PROXY_DIR -u CC_PROXY_DIR sh "$REPO/bin/corti-bridge" --version 2>/dev/null)" \
+  "$(sed -n 's/^  "version": "\(.*\)",$/\1/p' "$REPO/package.json")"
+_cl_tmp="$(mktemp -d)"
+sed 's/"version": "[^"]*"/"version": "9.9.9"/' "$REPO/package.json" >"$_cl_tmp/package.json"
+touch "$_cl_tmp/gateway.mjs"
+check "clone: CORTI_PROXY_DIR beats self-resolution" "$(CORTI_PROXY_DIR="$_cl_tmp" sh "$REPO/bin/corti-bridge" --version 2>/dev/null)" "9.9.9"
+rm -rf "$_cl_tmp"
+
 printf '\n'
 if [ "$FAILED" -eq 0 ]; then
   printf 'all checks passed\n'

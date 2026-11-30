@@ -49,7 +49,7 @@ ui_fatal() {
     printf '%s\n' "$_ui_line" >&2
   done
   ui_blank
-  printf 'Nothing was installed.\n' >&2
+  printf '%s\n' "${CC_FATAL_FOOTER:-Nothing was installed.}" >&2
   exit 1
 }
 

@@ -24,6 +24,16 @@ Run Claude Code on [Corti Models](https://docs.corti.ai/models/welcome.md) — a
 
 Requires a Corti account (`CORTI_BEARER`/`CORTI_BASE_URL` from `npx @corti/cli models init` — see the [Corti Models docs](https://docs.corti.ai/models/welcome.md)) and Node.js 20+. POSIX `sh`, so it runs under any shell.
 
+From npm (macOS and Linux):
+
+```bash
+npm i -g @corti/bridge
+corti-bridge setup   # checks deps + creds, picks the profile and models; never edits PATH
+corti-bridge         # starts the gateway if needed, then launches claude
+```
+
+From a clone (follows `main`; `corti-bridge update` pulls it):
+
 ```bash
 git clone https://github.com/corticph/corti-bridge
 cd corti-bridge
@@ -31,7 +41,7 @@ cd corti-bridge
 corti-bridge   # starts the gateway if needed, then launches claude
 ```
 
-Re-running `./setup.sh` is safe; `--yes` skips the prompts for an unattended install.
+Re-running either setup is safe; `--yes` skips the prompts for an unattended install. Both installs share `~/.corti-bridge`, so keep one: with both, whichever comes first on `PATH` runs, and `corti-bridge doctor` warns about it. Scripts can run `corti-bridge setup --json` for a machine-readable result ([GUIDE.md](GUIDE.md#scripted-setup)).
 
 &nbsp;
 
@@ -116,9 +126,12 @@ Read directly from the shell — no local secrets file.
 ## Upgrading
 
 ```bash
-corti-bridge update      # pull + re-deploy the wrapper if it changed; refuses if anything needs a hand
-./setup.sh --fresh       # additionally: re-detect models when Corti's catalog changed (interactive)
+npm i -g @corti/bridge@latest   # npm install
+corti-bridge update             # clone: pull + re-deploy the wrapper if it changed; refuses if anything needs a hand
+./setup.sh --fresh              # clone: additionally re-detect models when Corti's catalog changed (interactive)
 ```
+
+Either way, the next `corti-bridge` launch restarts a gateway still running the old code.
 
 `./setup.sh --uninstall` removes the wrapper and the PATH block it added. It leaves `~/.corti-bridge` alone (your model mapping and profile choice) and prints the path so you can delete it yourself.
 

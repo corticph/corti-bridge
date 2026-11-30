@@ -30,7 +30,8 @@ _md_summary_row() {
   unset _md_note _md_pinned _md_disp
 }
 
-# Echoes the catalog JSON on stdout. Diagnosis is by HTTP status.
+# Echoes the catalog JSON on stdout. Diagnosis is by HTTP status, and the return code carries it
+# out of the $( ) callers use: 2 unreachable, 3 credentials rejected (401/400), 4 any other status.
 # $1 experimental (1 = append ?experimental=true so beta models compete for the fable tier).
 models_fetch_catalog() {
   _md_exp="${1:-0}"
@@ -40,6 +41,8 @@ models_fetch_catalog() {
   _md_code="$(curl -s -o "$_md_body" -w '%{http_code}' --max-time 15 \
     -H "Authorization: Bearer $CORTI_BEARER" "$_md_url" 2>/dev/null)" ||
     _md_code=000
+  # The status is otherwise lost in the caller's $( ); a scripted caller wants it reported.
+  [ -z "${_MD_STATUS_FILE:-}" ] || printf '%s' "$_md_code" >"$_MD_STATUS_FILE" 2>/dev/null || :
 
   case "$_md_code" in
     200)
@@ -66,7 +69,11 @@ models_fetch_catalog() {
   esac
 
   rm -f "$_md_body"
-  return 1
+  case "$_md_code" in
+    000) return 2 ;;
+    401 | 400) return 3 ;;
+  esac
+  return 4
 }
 
 # Echoes a model's vLLM system_fingerprint, or nothing if the probe fails. Two public names
@@ -168,6 +175,8 @@ models_unknown_window_line() {
 }
 
 # 0 = models.env present and current, 1 = not written (caller records it).
+# Outcome for scripted callers: CC_MODELS_WROTE (1 = this run wrote the file), CC_MODELS_FAIL
+# (reason code when not written), CC_MODELS_HTTP (status behind credentials_rejected / http_error).
 # $1 state dir, $2 force (1 = --fresh: overwrite even if it exists),
 # $3 experimental (1 = fetch with ?experimental=true so betas compete for fable)
 models_configure() {
@@ -175,30 +184,46 @@ models_configure() {
   _md_force="$2"
   _md_exp="${3:-0}"
   _md_file="$_md_dir/models.env"
+  CC_MODELS_WROTE=0
+  CC_MODELS_FAIL=''
+  CC_MODELS_HTTP=''
 
   if [ -f "$_md_file" ] && [ "$_md_force" != 1 ]; then
     # --experimental only affects a fresh fetch; an existing mapping with no refresh makes it a
     # silent no-op. Say so rather than let the flag look like it did something.
     if [ "${CC_EXPERIMENTAL:-0}" = 1 ]; then
-      ui_warn "--experimental needs --fresh to take effect - run: ./setup.sh --fresh --experimental"
+      ui_warn "--experimental needs --fresh to take effect - run: ${CC_REFRESH_CMD:-./setup.sh --fresh} --experimental"
     fi
     models_summary "$_md_file"
-    ui_detail "(run ./setup.sh --fresh to refresh)"
+    ui_detail "(run ${CC_REFRESH_CMD:-./setup.sh --fresh} to refresh)"
     return 0
   fi
 
   if [ -z "${CORTI_BEARER:-}" ] || [ -z "${CORTI_BASE_URL:-}" ]; then
     ui_skip "no credentials - can't reach Corti to detect models"
+    CC_MODELS_FAIL=creds_missing
     return 1
   fi
 
   if [ "$_md_force" != 1 ]; then
     if ! ui_is_yes "$(ui_ask "no model mapping yet - detect Corti's current models now? [Y/n]" y n)"; then
+      CC_MODELS_FAIL=declined
       return 1
     fi
   fi
 
-  _md_catalog="$(models_fetch_catalog "$_md_exp")" || return 1
+  _md_rc=0
+  _MD_STATUS_FILE="$(mktemp "${TMPDIR:-/tmp}/corti-status.XXXXXX")"
+  _md_catalog="$(models_fetch_catalog "$_md_exp")" || _md_rc=$?
+  CC_MODELS_HTTP="$(cat "$_MD_STATUS_FILE" 2>/dev/null || true)"
+  rm -f "$_MD_STATUS_FILE"
+  unset _MD_STATUS_FILE
+  case "$_md_rc" in
+    0) ;;
+    2) CC_MODELS_FAIL=models_unreachable; return 1 ;;
+    3) CC_MODELS_FAIL=credentials_rejected; return 1 ;;
+    *) CC_MODELS_FAIL=models_http_error; return 1 ;;
+  esac
 
   # Callers set the repo root before sourcing: CC_REPO_DIR from setup.sh, REPO from the tests.
   _md_js="${CC_REPO_DIR:-${REPO:-.}}/lib/models.mjs"
@@ -210,9 +235,10 @@ models_configure() {
     _md_prev_win="$(models_env_get "$_md_file" CLAUDE_CODE_MAX_CONTEXT_TOKENS || true)"
   fi
   if [ -n "$_md_pin_id" ]; then
-    _md_env="$(node "$_md_js" "$_md_catalog" "$_md_pin_id" "${_md_prev_win:-0}")" || return 1
+    _md_env="$(node "$_md_js" "$_md_catalog" "$_md_pin_id" "${_md_prev_win:-0}")" ||
+      { CC_MODELS_FAIL=models_parse_failed; return 1; }
   else
-    _md_env="$(node "$_md_js" "$_md_catalog")" || return 1
+    _md_env="$(node "$_md_js" "$_md_catalog")" || { CC_MODELS_FAIL=models_parse_failed; return 1; }
   fi
 
   # Re-inject the pinned fable block (read from $_md_file before overwrite), replacing what
@@ -235,6 +261,7 @@ models_configure() {
   mkdir -p "$_md_dir"
   # Trailing newline: command substitution strips it, and the wrapper sources this file.
   printf '%s\n' "$_md_env" >"$_md_file"
+  CC_MODELS_WROTE=1
   models_summary "$_md_file"
   ui_wrote "$(ui_tilde "$_md_file")"
   return 0

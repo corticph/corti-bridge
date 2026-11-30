@@ -16,6 +16,7 @@ CC_STATE_DIR="${CORTI_PROXY_CONFIG_DIR:-${CC_PROXY_CONFIG_DIR:-$HOME/.corti-brid
 . "$CC_REPO_DIR/lib/pathrc.sh"
 . "$CC_REPO_DIR/lib/models.sh"
 . "$CC_REPO_DIR/lib/profile.sh"
+. "$CC_REPO_DIR/lib/configure.sh"
 
 CC_ASSUME_YES=0
 CC_NO_MODIFY_PATH=0
@@ -124,84 +125,6 @@ install_wrapper() {
   fi
 }
 
-# Falls back to the fresh profile rather than re-prompting.
-profile_custom_dir() {
-  _cc_in="$(ui_ask 'Path to the config directory:' '' '')"
-  _cc_out="$(profile_resolve_dir "$_cc_in")"
-
-  if [ -n "$_cc_out" ]; then
-    printf '%s' "$_cc_out"
-    return 0
-  fi
-
-  if [ -z "$_cc_in" ]; then
-    ui_warn "no path given - using $(ui_tilde "$CC_STATE_DIR")"
-  else
-    ui_warn "$_cc_in is not an absolute path - using $(ui_tilde "$CC_STATE_DIR")"
-  fi
-  printf '%s' "$CC_STATE_DIR"
-}
-
-configure_profile() {
-  _cc_pf="$CC_STATE_DIR/profile.env"
-
-  if [ -f "$_cc_pf" ] && [ "$CC_ASK_PROFILE" != 1 ]; then
-    _cc_cur="$(models_env_get "$_cc_pf" CLAUDE_CONFIG_DIR || true)"
-    ui_detail "using $(ui_tilde "${_cc_cur:-$CC_STATE_DIR}") (run ./setup.sh --fresh to change)"
-    return 0
-  fi
-
-  ui_detail "Claude Code keeps its settings (history, allowed commands, MCP servers) in a"
-  ui_detail "config directory. Pick which one your Corti sessions should use:"
-  ui_blank
-  ui_detail "  1) Your normal profile at $(ui_tilde "$HOME/.claude")  (recommended)"
-  ui_detail "     Reuses the settings you already have. Your regular \`claude\` command is"
-  ui_detail "     unaffected — it still talks to Anthropic directly."
-  ui_blank
-  ui_detail "  2) A fresh profile at $(ui_tilde "$CC_STATE_DIR")"
-  ui_detail "     Starts empty. Use this if you want Corti sessions walled off from your"
-  ui_detail "     usual settings."
-  ui_blank
-  ui_detail "  3) A path you choose"
-  ui_detail "     Any other Claude Code config directory."
-  ui_blank
-
-  # Re-ask once on a miskey rather than silently falling through to option 1; a second
-  # empty/EOF honours ui_ask's $3 and defaults to 1.
-  _cc_choice=1
-  _cc_asked=0
-  while [ "$_cc_asked" -lt 2 ]; do
-    _cc_reply="$(ui_ask 'Choice [1]:' 1 1)"
-    case "$_cc_reply" in
-      1|2|3) _cc_choice=$_cc_reply; break ;;
-      '') _cc_choice=1; break ;;
-      *)
-        _cc_asked=$((_cc_asked + 1))
-        if [ "$_cc_asked" -lt 2 ]; then
-          ui_warn "1, 2, or 3 — try again"
-        fi
-        ;;
-    esac
-  done
-  unset _cc_asked _cc_reply
-
-  case "$_cc_choice" in
-    2) _cc_dir="$CC_STATE_DIR" ;;
-    3) _cc_dir="$(profile_custom_dir)" ;;
-    *) _cc_dir="$HOME/.claude" ;;
-  esac
-  unset _cc_choice
-
-  # A typo is otherwise invisible until Claude Code starts up against an empty profile.
-  [ -d "$_cc_dir" ] || ui_detail "$(ui_tilde "$_cc_dir") does not exist yet - Claude Code will create it"
-
-  mkdir -p "$CC_STATE_DIR"
-  printf '# Written by setup.sh. Run ./setup.sh --fresh to change.\nCLAUDE_CONFIG_DIR="%s"\n' \
-    "$_cc_dir" >"$_cc_pf"
-  ui_detail "using $(ui_tilde "$_cc_dir")"
-  ui_wrote "$(ui_tilde "$_cc_pf")"
-}
-
 uninstall() {
   ui_step "Removing corti-bridge"
   if [ -f "$CC_BIN_DIR/corti-bridge" ]; then
@@ -229,8 +152,8 @@ verdict() {
     ui_step "Setup complete"
     ui_pair "installed" "$(ui_tilde "$CC_BIN_DIR/corti-bridge")"
     ui_pair "profile" "$(ui_tilde "${_cc_profile_dir:-$CC_STATE_DIR}")"
-    ui_pair "models" "${_cc_models_line:-not detected}"
-    ui_pair "context" "${_cc_context:-unknown}"
+    ui_pair "models" "${CC_MODELS_LINE:-not detected}"
+    ui_pair "context" "${CC_CONTEXT:-unknown}"
     ui_pair "state" "$(ui_tilde "$CC_STATE_DIR")"
     ui_blank
     if [ "$CC_NEEDS_RESTART" = 1 ] && [ -n "$CC_RC_FILE" ]; then
@@ -267,14 +190,7 @@ if [ "$CC_UNINSTALL" = 1 ]; then uninstall; fi
 _cc_is_update=0
 [ -f "$CC_BIN_DIR/corti-bridge" ] && _cc_is_update=1
 
-ui_step "Checking dependencies"
-preflight_deps || true
-
-ui_step "Checking Corti credentials"
-if preflight_credentials; then
-  CC_CREDS_OK=1
-else
-  CC_CREDS_OK=0
+if ! configure_preflight; then
   if [ "$_cc_is_update" = 1 ]; then
     # Re-run with creds gone: preflight already named the missing var(s); add only the runtime
     # context it can't. The wrapper will catch missing creds at launch; let the model step skip.
@@ -323,11 +239,7 @@ configure_profile
 _cc_profile_dir="$(models_env_get "$CC_STATE_DIR/profile.env" CLAUDE_CONFIG_DIR 2>/dev/null || true)"
 
 ui_step "Configuring models"
-if models_configure "$CC_STATE_DIR" "$CC_DETECT_MODELS" "$CC_EXPERIMENTAL"; then
-  _cc_models_line="$(models_env_get "$CC_STATE_DIR/models.env" ANTHROPIC_DEFAULT_OPUS_MODEL 2>/dev/null || true)"
-  _cc_models_line="$_cc_models_line, $(models_env_get "$CC_STATE_DIR/models.env" ANTHROPIC_DEFAULT_SONNET_MODEL 2>/dev/null || true), $(models_env_get "$CC_STATE_DIR/models.env" ANTHROPIC_DEFAULT_HAIKU_MODEL 2>/dev/null || true)"
-  _cc_context="$(models_env_get "$CC_STATE_DIR/models.env" CLAUDE_CODE_MAX_CONTEXT_TOKENS 2>/dev/null || true)"
-else
+if ! configure_models; then
   if [ "$CC_CREDS_OK" = 1 ]; then
     problem_add "Couldn't detect Corti's models. Re-run after fixing credentials:
        npx @corti/cli models init

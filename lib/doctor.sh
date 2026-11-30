@@ -103,7 +103,7 @@ _d_check_node() {
                     _d_report OK node "$(node -v 2>/dev/null) (major $_d_major)" ""
                 else
                     _d_report FAIL node "$(node -v 2>/dev/null) (need >=20, got $_d_major)" \
-                        "Upgrade Node, then re-run ./setup.sh: https://nodejs.org/"
+                        "Upgrade Node, then re-run $_d_SETUP: https://nodejs.org/"
                 fi
                 ;;
         esac
@@ -115,7 +115,7 @@ _d_check_curl() {
     if command -v curl >/dev/null 2>&1; then
         _d_report OK curl "$(command -v curl)" ""
     else
-        _d_report FAIL curl "not found on PATH" "Install curl, then re-run ./setup.sh."
+        _d_report FAIL curl "not found on PATH" "Install curl, then re-run $_d_SETUP."
     fi
 }
 
@@ -157,8 +157,62 @@ _d_check_base_url() {
     fi
 }
 
-# Check 6 — wrapper installed at the bin dir.
+# Every distinct corti-bridge executable on PATH, one per line. Directories are compared
+# physically, so a PATH listing one dir twice (or via a symlink) counts once.
+_d_installs_on_path() {
+    _d_seen=''
+    _d_oldifs=$IFS
+    IFS=:
+    for _d_p in $PATH; do
+        IFS=$_d_oldifs
+        [ -n "$_d_p" ] && [ -f "$_d_p/corti-bridge" ] && [ -x "$_d_p/corti-bridge" ] || continue
+        _d_phys=$(CDPATH= cd -P -- "$_d_p" 2>/dev/null && pwd -P) || continue
+        case "
+$_d_seen
+" in
+            *"
+$_d_phys
+"*) continue ;;
+        esac
+        _d_seen="${_d_seen:+$_d_seen
+}$_d_phys"
+        printf '%s\n' "$_d_p/corti-bridge"
+    done
+    IFS=$_d_oldifs
+}
+
+# Two installs share one gateway port and state dir, so PATH order silently picks the code.
+_d_check_multi_install() {
+    _d_all=$(_d_installs_on_path)
+    _d_n=0
+    _d_list=''
+    _d_oldifs=$IFS
+    IFS='
+'
+    for _d_w in $_d_all; do
+        _d_n=$((_d_n + 1))
+        _d_list="${_d_list:+$_d_list, }$(_d_tilde "$_d_w")"
+    done
+    IFS=$_d_oldifs
+    if [ "$_d_n" -gt 1 ]; then
+        _d_report WARN installs "$_d_n corti-bridge commands on PATH: $_d_list" \
+            "The first one runs. Keep one: an npm install (npm rm -g $(pkg_field name 2>/dev/null || echo '<package>')) or a clone (./setup.sh --uninstall)."
+    fi
+}
+
+# Check 6 — wrapper installed at the bin dir. An npm install has no copied wrapper: npm links
+# the bin itself, so the wrapper running this doctor is the install.
 _d_check_wrapper() {
+    if [ "$_d_PKG" = 1 ]; then
+        _d_report OK wrapper "npm package ${_d_VERSION:-(version unknown)} at $(_d_tilde "$PROXY_DIR")" ""
+        if [ -f "$_d_WRAPPER" ]; then
+            _d_report WARN wrapper "a clone install is also present at $(_d_tilde "$_d_WRAPPER")" \
+                "Whichever comes first on PATH runs. Remove one (the clone: ./setup.sh --uninstall from it)."
+        fi
+        _d_check_multi_install
+        return 0
+    fi
+    _d_check_multi_install
     if [ -f "$_d_WRAPPER" ]; then
         _d_report OK wrapper "installed at $(_d_tilde "$_d_WRAPPER")" ""
     else
@@ -171,6 +225,15 @@ _d_check_wrapper() {
 # confirm gateway.mjs exists; detect the uninstalled placeholder. Also reports
 # a runtime CORTI_PROXY_DIR override (the doctor reads the file, not the runtime).
 _d_check_proxy_dir() {
+    if [ "$_d_PKG" = 1 ]; then
+        _d_baked="$PROXY_DIR"
+        _d_report OK proxy-dir "resolved from the npm bin: $(_d_tilde "$PROXY_DIR")" ""
+        if [ -n "${CORTI_PROXY_DIR:-${CC_PROXY_DIR:-}}" ]; then
+            _d_report WARN proxy-dir "runtime CORTI_PROXY_DIR=${CORTI_PROXY_DIR:-${CC_PROXY_DIR:-}} overrides the npm install" \
+                "Unset it to run the installed package."
+        fi
+        return 0
+    fi
     if [ ! -f "$_d_WRAPPER" ]; then
         return 0
     fi
@@ -210,6 +273,15 @@ _d_check_proxy_dir() {
 # Check 8 — bin dir on PATH + rc block written. Two sub-checks: "active now"
 # (pathrc_on_path) vs "survives a new shell" (pathrc_already_configured).
 _d_check_bin_path() {
+    if [ "$_d_PKG" = 1 ]; then
+        if command -v corti-bridge >/dev/null 2>&1; then
+            _d_report OK bin-path "corti-bridge is on PATH ($(_d_tilde "$(command -v corti-bridge)"))" ""
+        else
+            _d_report WARN bin-path "corti-bridge is not on PATH" \
+                "Add npm's global bin to PATH: the bin dir under \$(npm prefix -g)."
+        fi
+        return 0
+    fi
     if pathrc_on_path "$_d_BIN_DIR"; then
         _d_report OK bin-path "$(_d_tilde "$_d_BIN_DIR") is on PATH" ""
     else
@@ -219,6 +291,10 @@ _d_check_bin_path() {
 }
 
 _d_check_rc_block() {
+    if [ "$_d_PKG" = 1 ]; then
+        _d_report OK rc-block "not used by npm installs" ""
+        return 0
+    fi
     _d_shell=$(pathrc_detect_shell)
     _d_targets=$(pathrc_target_files "$_d_shell")
     _d_found=0
@@ -243,7 +319,7 @@ _d_check_state_dir() {
         _d_report OK state-dir "$(_d_tilde "$_d_CORTI_DIR") exists" ""
     else
         _d_report WARN state-dir "$(_d_tilde "$_d_CORTI_DIR") does not exist yet" \
-            "Run ./setup.sh, or the wrapper will create it on first launch."
+            "Run $_d_SETUP, or the wrapper will create it on first launch."
     fi
 }
 
@@ -253,7 +329,7 @@ _d_check_models_env() {
     _d_md_file="$_d_CORTI_DIR/models.env"
     if [ ! -f "$_d_md_file" ]; then
         _d_report FAIL models-env "missing" \
-            "Run ./setup.sh (or ./setup.sh --fresh to re-detect from Corti)."
+            "Run $_d_SETUP (or $_d_REFRESH to re-detect from Corti)."
     else
         _d_opus=$(models_env_get "$_d_md_file" ANTHROPIC_DEFAULT_OPUS_MODEL || true)
         _d_sonnet=$(models_env_get "$_d_md_file" ANTHROPIC_DEFAULT_SONNET_MODEL || true)
@@ -266,10 +342,10 @@ _d_check_models_env() {
         [ -n "$_d_ctx" ]    || _d_missing="$_d_missing context-tokens"
         if [ -n "$_d_missing" ]; then
             _d_report FAIL models-env "missing keys:$_d_missing" \
-                "Run ./setup.sh --fresh to re-detect from Corti."
+                "Run $_d_REFRESH to re-detect from Corti."
         else
             _d_report OK models-env "opus=$_d_opus sonnet=$_d_sonnet haiku=$_d_haiku ctx=$_d_ctx" \
-                "Values not validated against Corti's catalog (run ./setup.sh --fresh to verify)."
+                "Values not validated against Corti's catalog (run $_d_REFRESH to verify)."
         fi
     fi
 }
@@ -280,7 +356,7 @@ _d_check_profile_env() {
     _d_pf_file="$_d_CORTI_DIR/profile.env"
     if [ ! -f "$_d_pf_file" ]; then
         _d_report WARN profile-env "missing (wrapper defaults to $(_d_tilde "$_d_CORTI_DIR"))" \
-            "Run ./setup.sh to choose a Claude Code profile dir."
+            "Run $_d_SETUP to choose a Claude Code profile dir."
     else
         _d_cfg=$(models_env_get "$_d_pf_file" CLAUDE_CONFIG_DIR || true)
         if [ -n "$_d_cfg" ]; then
@@ -292,7 +368,7 @@ _d_check_profile_env() {
             fi
         else
             _d_report WARN profile-env "exists but CLAUDE_CONFIG_DIR is missing/empty" \
-                "Run ./setup.sh --fresh to re-choose."
+                "To re-choose: $_d_REPROFILE."
         fi
     fi
 }
@@ -376,7 +452,7 @@ _d_check_gateway() {
             case "$_d_health" in
                 *"\"buildId\":\"$(build_id)\""*) ;;
                 *)
-                    _d_report WARN gateway "running an older build than the clone on disk" \
+                    _d_report WARN gateway "running an older build than the installed code" \
                         "A corti-bridge launch will auto-restart it. $_d_sub"
                     return 0
                     ;;
@@ -420,6 +496,10 @@ _d_check_gateway() {
 # Check 14b - newer commits on origin/main. Passive: reports what the last background fetch
 # already pulled down, and never reaches the network itself, so `doctor` stays offline-safe.
 _d_check_update() {
+    if [ "$_d_PKG" = 1 ]; then
+        _d_report OK update "npm package ${_d_VERSION:-} - update with: npm i -g $(pkg_field name 2>/dev/null || echo '<package>')@latest" ""
+        return 0
+    fi
     if [ ! -d "$PROXY_DIR/.git" ]; then
         _d_report OK update "not a git clone - update check does not apply" ""
         return 0
@@ -458,7 +538,13 @@ _d_check_update() {
 
 _d_check_dual_clone() {
     if [ -n "$_d_baked" ] && [ -n "$_d_run_clone" ]; then
-        if [ "$_d_baked" = "$_d_run_clone" ]; then
+        # The ps-derived path keeps only the text after the last space, so a path with spaces
+        # (an fnm prefix under Application Support) arrives as a suffix of the real one.
+        _d_agree=0
+        case "$_d_baked" in
+            "$_d_run_clone" | *" $_d_run_clone") _d_agree=1 ;;
+        esac
+        if [ "$_d_agree" = 1 ]; then
             _d_report OK dual-clone "wrapper and running gateway agree on $(_d_tilde "$_d_baked")" ""
         else
             _d_report WARN dual-clone "wrapper points at $(_d_tilde "$_d_baked") but a running gateway is from $(_d_tilde "$_d_run_clone")" \
@@ -512,7 +598,7 @@ _d_check_pid_files() {
         _d_report OK pid-files "1 pid file (port $_d_PORT)" ""
     else
         _d_report WARN pid-files "$_d_npid pid files found (multiple ports)" \
-            "models.env/profile.env/gateway.log are shared across ports; the last ./setup.sh --fresh wins."
+            "models.env/profile.env/gateway.log are shared across ports; the last $_d_REFRESH wins."
     fi
     # Detail lines (each pid file with its port) go under the report row.
     for _d_pf in $_d_pidfiles; do
@@ -655,6 +741,20 @@ EOF
     _d_PID_FILE="$_d_CORTI_DIR/gateway-$_d_PORT.pid"
     _d_BIN_DIR="${CORTI_PROXY_BIN_DIR:-${CC_PROXY_BIN_DIR:-$HOME/.local/bin}}"
     _d_WRAPPER="$_d_BIN_DIR/corti-bridge"
+    # Remediation names the command this install actually has; an npm install has no setup.sh.
+    _d_PKG=0
+    [ "${INSTALL_MODE:-clone}" = package ] && _d_PKG=1
+    _d_VERSION=''
+    command -v pkg_field >/dev/null 2>&1 && _d_VERSION=$(pkg_field version)
+    if [ "$_d_PKG" = 1 ]; then
+        _d_SETUP="corti-bridge setup"
+        _d_REFRESH="corti-bridge models --reset"
+        _d_REPROFILE="edit $(_d_tilde "$_d_CORTI_DIR/profile.env")"
+    else
+        _d_SETUP="./setup.sh"
+        _d_REFRESH="./setup.sh --fresh"
+        _d_REPROFILE="run ./setup.sh --fresh"
+    fi
     _d_n_ok=0
     _d_n_warn=0
     _d_n_fail=0
