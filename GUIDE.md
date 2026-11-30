@@ -366,7 +366,7 @@ The same tree ships two ways, and the wrapper works out which one it is running 
 | Configure | `./setup.sh` (same run) | `corti-bridge setup` |
 | Re-detect models | `./setup.sh --fresh` | `corti-bridge setup --fresh` |
 | Update | `corti-bridge update` (git pull) | `npm i -g @corti/bridge@latest`; `corti-bridge update` prints that command |
-| Update notice | once a day, commits behind `main` | none |
+| Update notice | once a day, commits behind `main` | once a day, a newer release on npm (`npm view`, cached; a prerelease install is never prompted) |
 | Uninstall | `./setup.sh --uninstall` | `npm rm -g @corti/bridge` |
 
 - **Finding the code.** `PROXY_DIR` comes from `CORTI_PROXY_DIR` if set, then the path `setup.sh` baked in, then the wrapper's own location: it follows `$0` through symlinks (npm's bin is a relative symlink) and takes the physical directory above `bin/`. Running `bin/corti-bridge` straight from a clone therefore works without `setup.sh`.

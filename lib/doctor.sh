@@ -505,7 +505,17 @@ _d_check_gateway() {
 # already pulled down, and never reaches the network itself, so `doctor` stays offline-safe.
 _d_check_update() {
     if [ "$_d_PKG" = 1 ]; then
-        _d_report OK update "npm package ${_d_VERSION:-(version unknown)} - update with: npm i -g $_d_PKGNAME@latest" ""
+        # Reads the cache the launch-time check keeps, so doctor stays offline like the clone row.
+        _d_latest=''
+        if [ -f "$PROXY_DIR/lib/update-npm.sh" ] && command -v pkg_field >/dev/null 2>&1; then
+            _d_latest=$(CORTI_DIR="$_d_CORTI_DIR"; . "$PROXY_DIR/lib/update-npm.sh" && update_npm_available) || _d_latest=''
+        fi
+        if [ -n "$_d_latest" ]; then
+            _d_report WARN update "npm package ${_d_VERSION:-(version unknown)}; $_d_latest is available" \
+                "Update: npm i -g $_d_PKGNAME@latest"
+        else
+            _d_report OK update "npm package ${_d_VERSION:-(version unknown)} - update with: npm i -g $_d_PKGNAME@latest" ""
+        fi
         return 0
     fi
     if [ ! -d "$PROXY_DIR/.git" ]; then

@@ -73,8 +73,9 @@ refresh verb (it refetches `/models` and rewrites `models.env` on every run).
 main, reachable origin), `--ff-only`, re-runs `setup.sh --yes --no-modify-path` only when
 `bin/corti-bridge` changed (update is not an installer), and never restarts a running gateway —
 the fingerprint owns pickup. Spec: `.context/projects/2026-10/11-bridge-self-update/plan.md`.
-An npm install answers `update` with the `npm i -g @corti/bridge@latest` command instead and has
-no launch notice; the buildId fingerprint still restarts its gateway after an upgrade.
+An npm install answers `update` with the `npm i -g @corti/bridge@latest` command instead, and its
+launch notice compares a cached `npm view` result against `package.json` (`lib/update-npm.sh`,
+same throttle and off switches); the buildId fingerprint still restarts its gateway after an upgrade.
 
 Separately, the wrapper backgrounds a throttled `git fetch origin main` (once a day) and counts
 `HEAD..origin/main` from *local* refs at launch, so the count drops to zero the moment the user

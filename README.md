@@ -66,7 +66,14 @@ The gateway runs on `127.0.0.1:4192` and outlives any single session; the wrappe
 
 ## Staying up to date
 
-**npm install:** run `npm i -g @corti/bridge@latest` (`corti-bridge update` prints the same command). There is no automatic notice. The next launch restarts a gateway still running the old code.
+**npm install:** `corti-bridge` asks the npm registry once a day, in the background, whether a newer release exists, and tells you at the end of a session:
+
+```
+corti-bridge: 1.3.0 is available (you have 1.2.0).
+  npm i -g @corti/bridge@latest
+```
+
+`corti-bridge update` prints the same command, and the next launch restarts a gateway still running the old code. `CORTI_NO_UPDATE_CHECK=1` turns the check off.
 
 **Clone:** `corti-bridge` checks once a day whether `main` has moved, and tells you at the end of a session:
 

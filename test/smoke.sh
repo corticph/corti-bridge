@@ -599,6 +599,21 @@ EOF
   check "pkg: --stop with no gateway exits 0" "$_pk_rc" "0"
 fi
 
+# --- npm update check: which registry versions count as newer ---
+_un_newer() {
+  ( pkg_field() { :; }
+    . "$REPO/lib/update-npm.sh"
+    update_npm_newer "$1" "$2" ) && echo yes || echo no
+}
+check "npm-newer: patch" "$(_un_newer 1.2.4 1.2.3)" "yes"
+check "npm-newer: numeric, not lexical" "$(_un_newer 1.10.0 1.9.0)" "yes"
+check "npm-newer: shorter version" "$(_un_newer 1.2 1.1.9)" "yes"
+check "npm-newer: equal" "$(_un_newer 1.2.3 1.2.3)" "no"
+check "npm-newer: older" "$(_un_newer 1.2.3 1.3.0)" "no"
+check "npm-newer: the dev placeholder is never nagged" "$(_un_newer 2.0.0 0.0.0-development)" "no"
+check "npm-newer: a prerelease never prompts" "$(_un_newer 1.3.0-rc.1 1.2.0)" "no"
+check "npm-newer: empty cache" "$(_un_newer '' 1.2.0)" "no"
+
 # --- Clone mode without setup.sh: the wrapper finds its own tree ---
 check "clone: bin/corti-bridge --version" "$(env -u CORTI_PROXY_DIR -u CC_PROXY_DIR sh "$REPO/bin/corti-bridge" --version 2>/dev/null)" \
   "$(sed -n 's/^  "version": "\(.*\)",$/\1/p' "$REPO/package.json")"

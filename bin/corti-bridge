@@ -216,6 +216,8 @@ load_models_env() {
 # and it follows a fork instead of hardcoding one upstream. There are no tags, so the honest unit
 # is commits-behind-main.
 UPDATE_STAMP_FILE="$CORTI_DIR/update.checked"
+# A clone and an npm install can share the state dir; each keeps its own daily throttle.
+if [ "$INSTALL_MODE" = package ]; then UPDATE_STAMP_FILE="$CORTI_DIR/update-npm.checked"; fi
 UPDATE_INTERVAL_S="${CORTI_UPDATE_INTERVAL_S:-86400}"
 
 # True for a `-p`/`--print` run, whose output belongs to whoever called it — the advisor child's
@@ -237,6 +239,8 @@ update_enabled() {
     if [ "${CORTI_NO_UPDATE_CHECK:-}" = 1 ]; then return 1; fi
     if [ "${CORTI_NO_MANAGE_GATEWAY:-}" = 1 ]; then return 1; fi
     if update_is_print_mode "$@"; then return 1; fi
+    # An npm install asks the registry instead (lib/update-npm.sh); the git gates are clone-only.
+    if [ "$INSTALL_MODE" = package ]; then [ -f "$PROXY_DIR/lib/update-npm.sh" ]; return; fi
     if [ ! -d "$PROXY_DIR/.git" ]; then return 1; fi
     if ! command -v git >/dev/null 2>&1; then return 1; fi
     if [ "$(git -C "$PROXY_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo '')" != main ]; then
@@ -258,6 +262,10 @@ update_refresh() {
     fi
     if [ $((_u_now - _u_last)) -lt "$UPDATE_INTERVAL_S" ]; then return 0; fi
     printf '%s' "$_u_now" > "$UPDATE_STAMP_FILE" 2>/dev/null || true
+    if [ "$INSTALL_MODE" = package ]; then
+        (. "$PROXY_DIR/lib/update-npm.sh" && update_npm_fetch) >/dev/null 2>&1 &
+        return 0
+    fi
     git -C "$PROXY_DIR" fetch --quiet origin main >/dev/null 2>&1 &
 }
 
@@ -267,6 +275,11 @@ update_refresh() {
 # until the next background refresh. Returns 1 when there is nothing to say.
 update_behind() {
     if ! update_enabled "$@"; then return 1; fi
+    if [ "$INSTALL_MODE" = package ]; then
+        _u_v="$(. "$PROXY_DIR/lib/update-npm.sh" && update_npm_available)" || return 1
+        printf 'npm:%s' "$_u_v"
+        return 0
+    fi
     _u_n="$(git -C "$PROXY_DIR" rev-list --count HEAD..origin/main 2>/dev/null || echo '')"
     case "$_u_n" in ''|*[!0-9]*) return 1 ;; esac
     if [ "$_u_n" -le 0 ]; then return 1; fi
@@ -279,6 +292,12 @@ update_behind() {
 # launch restarts the gateway on its own.
 update_notice() {
     if [ -z "${1:-}" ]; then return 0; fi
+    case "$1" in
+        npm:*)
+            . "$PROXY_DIR/lib/update-npm.sh" && update_npm_notice "${1#npm:}"
+            return 0
+            ;;
+    esac
     _u_s=s
     if [ "$1" = 1 ]; then _u_s=""; fi
     echo "" >&2

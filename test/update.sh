@@ -362,6 +362,37 @@ check "launch: an explicit CLAUDE_CODE_AUTO_MODE_MODEL is kept" \
 check "launch: openai mode leaves the classifier model alone" \
     "$(unset CLAUDE_CODE_AUTO_MODE_MODEL; ANTHROPIC_DEFAULT_HAIKU_MODEL=test-instant CORTI_NO_UPDATE_CHECK=1 sh "$BRIDGE" 2>/dev/null | grep -c 'auto-mode-model=unset$' || :)" "1"
 
+# --- L. an npm install asks the registry instead of git ----------------------------------
+# A package-shaped tree (no .git, no setup.sh) with a stub npm: the first launch caches the
+# registry's latest version in the background, the next one names it after the session.
+PKG="$SCRATCH/pkg"
+mkdir -p "$PKG"
+tar -cf - --exclude=.git --exclude=setup.sh -C "$CLONE" . | tar -xf - -C "$PKG"
+sed 's/"version": "[^"]*"/"version": "1.0.0"/' "$CLONE/package.json" >"$PKG/package.json"
+printf '#!/bin/sh\ncase "$1:$3" in view:version) printf "%%s\\n" "$STUB_NPM_LATEST" ;; *) exit 1 ;; esac\n' >"$SCRATCH/bin/npm"
+chmod +x "$SCRATCH/bin/npm"
+pkg_launch() {
+    CORTI_PROXY_DIR="$PKG" CORTI_UPDATE_INTERVAL_S=0 STUB_NPM_LATEST="${STUB_NPM_LATEST:-1.1.0}" \
+        sh "$PKG/bin/corti-bridge" "$@" 2>&1 || :
+}
+pkg_launch >/dev/null
+_l_wait=0
+while [ ! -s "$HOME/.corti-bridge/npm-latest" ] && [ "$_l_wait" -lt 25 ]; do sleep 0.2; _l_wait=$((_l_wait + 1)); done
+check "npm: the launch caches the registry's latest version" "$(cat "$HOME/.corti-bridge/npm-latest" 2>/dev/null)" "1.1.0"
+_l_out="$(pkg_launch)"
+check "npm: a newer version is named after the session" \
+    "$(printf '%s\n' "$_l_out" | grep -c '1.1.0 is available (you have 1.0.0)' || :)" "1"
+check "npm: the notice carries the npm command" \
+    "$(printf '%s\n' "$_l_out" | grep -c 'npm i -g @corti/bridge@latest' || :)" "1"
+check "npm: no git notice for an npm install" "$(printf '%s\n' "$_l_out" | grep -c 'new commits' || :)" "0"
+check "npm: print mode gets no notice" "$(pkg_launch -p hi | grep -c 'is available' || :)" "0"
+check "npm: CORTI_NO_UPDATE_CHECK silences it" \
+    "$(CORTI_NO_UPDATE_CHECK=1 pkg_launch | grep -c 'is available' || :)" "0"
+check "npm: doctor warns from the cache, offline" \
+    "$(CORTI_PROXY_DIR="$PKG" sh "$PKG/bin/corti-bridge" doctor 2>/dev/null | grep -c '^\[WARN\] *update *npm package 1.0.0; 1.1.0 is available' || :)" "1"
+printf '1.0.0\n' >"$HOME/.corti-bridge/npm-latest"
+check "npm: an up-to-date install is not nagged" "$(STUB_NPM_LATEST=1.0.0 pkg_launch | grep -c 'is available' || :)" "0"
+
 if [ "$FAILED" -gt 0 ]; then
     printf '\n%s check(s) failed\n' "$FAILED"
     exit 1
