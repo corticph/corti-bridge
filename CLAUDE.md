@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A local gateway that lets Claude Code run on Corti's API. Claude Code speaks Anthropic Messages to `127.0.0.1:4192`; the proxy translates to OpenAI Chat Completions against `CORTI_BASE_URL` (or passes through to Corti's `/anthropic` endpoint), swaps in `CORTI_BEARER`, and translates responses back, including streaming SSE.
 
-**Zero dependencies, no build step, no package.json — this is intentional.** Plain Node ≥20 ESM (`.mjs`) plus POSIX `sh` (not bash — scripts must run under dash/zsh/bash alike). Don't introduce npm packages, a build pipeline, or bashisms.
+**Zero runtime dependencies, no build step — this is intentional.** `package.json` exists only to publish the tree to npm as `@corti/bridge`: no dependencies, no devDependencies, no scripts, no lockfile (CI installs the release tooling ad hoc). Plain Node ≥20 ESM (`.mjs`) plus POSIX `sh` (not bash — scripts must run under dash/zsh/bash alike). Don't introduce npm packages, a build pipeline, or bashisms.
 
 ## Commands
 
@@ -17,7 +17,7 @@ sh test/translate.sh   # translate.mjs tests — offline, no credentials (runAdv
 sh test/retry.sh       # pure-function tests for lib/retry.mjs
 sh test/prompt-estimate.sh  # pure-function tests for lib/prompt-estimate.mjs
 sh test/models.sh      # tier-mapping tests for lib/models.mjs (local only — git-ignored with its captured fixtures; absent on fresh clones)
-sh test/smoke.sh       # sandboxed install + idempotency for setup.sh (scratch HOME)
+sh test/smoke.sh       # sandboxed install + idempotency for setup.sh (scratch HOME), plus the npm package: real npm pack + scratch-prefix install, setup --json contract
 sh test/dispatch.sh    # one gateway serving both modes, selected per request by path prefix
 sh test/update.sh      # build/credential-fingerprint restarts + the commits-behind notice (sandboxed clone)
 ```
@@ -42,10 +42,10 @@ Two files carry almost everything; the split is deliberate and worth preserving:
 
 Supporting pieces:
 
-- **`bin/corti-bridge`** — POSIX sh wrapper installed to `~/.local/bin`. Owns gateway lifecycle (per-port pid file, `/health` payload check, stale-gateway auto-restart), reads `~/.corti-bridge/models.env`, and exports model aliases + `ANTHROPIC_BASE_URL` as process-scoped env before launching `claude`. Also dispatches subcommands: `doctor` (diagnostics), `models` (interactive tier picker), `theme` (prints the lime-mascot TUI theme + install steps — no writes). The gateway never reads `models.env` — only the wrapper does, at launch. Nothing is ever written to any `settings.json`.
-- **`setup.sh` + `lib/*.sh`** — installer. Preflight checks deps then creds before writing anything; a partial install exits 1 rather than leaving a half-configured state. Offers a profile menu (which Claude Code config dir Corti sessions use) and fetches the model catalog. Re-runnable; `--yes` for unattended, `--fresh` to re-fetch the catalog.
+- **`bin/corti-bridge`** — POSIX sh wrapper, copied to `~/.local/bin` by `setup.sh` (clone) or linked by `npm i -g` (package). Owns gateway lifecycle (per-port pid file, `/health` payload check, stale-gateway auto-restart), reads `~/.corti-bridge/models.env`, and exports model aliases + `ANTHROPIC_BASE_URL` as process-scoped env before launching `claude`. Also dispatches subcommands: `setup` (configure only, `--json` for corti-cli), `--version`, `doctor` (diagnostics), `models` (interactive tier picker), `theme` (prints the lime-mascot TUI theme + install steps — no writes). The gateway never reads `models.env` — only the wrapper does, at launch. Nothing is ever written to any `settings.json`.
+- **`setup.sh` + `lib/*.sh`** — installer. Preflight checks deps then creds before writing anything; a partial install exits 1 rather than leaving a half-configured state. Offers a profile menu (which Claude Code config dir Corti sessions use) and fetches the model catalog. Re-runnable; `--yes` for unattended, `--fresh` to re-detect from scratch (no pin survives). The configure half lives in `lib/configure.sh`, shared with `corti-bridge setup`, the npm install's configure-only verb (the package ships no `setup.sh`); its `--json` result is a contract with corti-cli (GUIDE.md "Scripted setup").
 - **`lib/models.mjs`** — ranks Corti's catalog into fable/opus/sonnet/haiku tiers by model-ID *shape* (size/speed/channel suffixes), not hardcoded names, so a new model generation needs no code change. Emits `models.env`; also serves the picker's candidate lists (`--candidates`/`--emit`) so the menu and the ranker can't drift.
-- **`lib/doctor.sh`** — `corti-bridge doctor`: ~18 passive checks on the install, gateway, and state (including a gateway-vs-shell credential mismatch via `credId`), plus an active `/models` probe under `--deep` that also cross-checks `models.env`'s unpinned tier ids against the live catalog (stale-model detection after a rotation). Doctor output goes to stdout (a report) — a deliberate exception to the `ui_*`→stderr invariant, so `doctor | grep FAIL` and `doctor > file` work.
+- **`lib/doctor.sh`** — `corti-bridge doctor`: ~18 passive checks on the install, gateway, and state (including a gateway-vs-shell credential mismatch via `credId`), plus an active `/models` probe under `--deep` that also cross-checks `models.env`'s tier ids against the live catalog (stale-model detection after a rotation). Doctor output goes to stdout (a report) — a deliberate exception to the `ui_*`→stderr invariant, so `doctor | grep FAIL` and `doctor > file` work.
 - **`lib/retry.mjs`** — the upstream retry policy as pure functions/constants, tested in isolation.
 - **`lib/prompt-estimate.mjs`** — calibration for the char/4 prompt estimate, same shape: pure functions over one bounded per-session store, tested in isolation.
 
@@ -73,6 +73,8 @@ refresh verb (it refetches `/models` and rewrites `models.env` on every run).
 main, reachable origin), `--ff-only`, re-runs `setup.sh --yes --no-modify-path` only when
 `bin/corti-bridge` changed (update is not an installer), and never restarts a running gateway —
 the fingerprint owns pickup. Spec: `.context/projects/2026-10/11-bridge-self-update/plan.md`.
+An npm install answers `update` with the `npm i -g @corti/bridge@latest` command instead and has
+no launch notice; the buildId fingerprint still restarts its gateway after an upgrade.
 
 Separately, the wrapper backgrounds a throttled `git fetch origin main` (once a day) and counts
 `HEAD..origin/main` from *local* refs at launch, so the count drops to zero the moment the user
@@ -93,6 +95,8 @@ One gateway process serves both modes simultaneously, chosen per request by URL 
 - **Upstream retries only before any SSE has been written to the client** (a retry after frames have gone out would replay a partial turn). Bounded: 3 attempts, fresh connection per retry. Policy lives in `lib/retry.mjs`.
 - **Parallel tool calls round-trip by stream index**; tool_use/tool_result pairing is repaired for re-wound histories; thinking history forwards as `reasoning` on assistant messages by default (`CORTI_FORWARD_THINKING=0` strips; signatures are synthetic — `REASONING_SIGNATURE`).
 - Runtime state lives in `~/.corti-bridge/` (`models.env`, `profile.env`, pid files, `gateway.log`); the repo itself stays stateless.
+- **The wrapper locates its own code**: `PROXY_DIR` is `CORTI_PROXY_DIR`, else the path `setup.sh` baked in, else the wrapper's own physical location (a hand-rolled symlink walk; npm's bin is a relative symlink). Keep the baked `PROXY_DIR="${CORTI_PROXY_DIR:-/path/to/corti-bridge}"` line byte-identical — `setup.sh`'s sed and the doctor/update regexes match it. `INSTALL_MODE`: a `.git` directory → `clone`; a `setup.sh` without one → `unknown` (worktree, source tarball; behaves as before npm); otherwise `package`. An npm install's gateway gets its own `bin/` first on PATH so the advisor child runs the same install.
+- **Releases**: semantic-release on merge to `main` (squash PR title = version bump), gated by the `RELEASE_ENABLED` repo variable; prerelease tags publish with `NPM_TOKEN`; both publishing jobs run in the `npm-publish` environment.
 
 ## Standing decisions and recurring gotchas
 
