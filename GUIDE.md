@@ -402,11 +402,13 @@ Exit code 0 means `ok: true`; 1 means not ready, and `reason` says why:
 | `credentials_rejected` | `/models` answered 401 or 400 (`http_status` says which) |
 | `models_http_error` | `/models` answered another non-200 status (`http_status`) |
 | `models_parse_failed` | the catalog came back but could not be ranked |
+| `models_write_failed` | `models.env` could not be written; any previous file is left as it was |
+| `models_incomplete` | an existing `models.env` won't load (a launch sources it) or lacks a tier; setup leaves it alone, so a rerun can't fix it: run `corti-bridge models --reset` (this clears pinned tiers) |
 | `claude_missing` | configuration finished, but `claude` is not on `PATH`, so nothing can launch yet |
 | `usage` | unknown option |
 | `interrupted` | killed by INT, TERM or HUP (exit 130, 143 or 129) |
 | `internal` | the run died without naming a reason |
 
-Re-running is safe and is the retry path: an existing `profile.env` and `models.env` are kept byte for byte, pins included (`models_written: false`, `models_present: true`), so a run that stopped at `models_unreachable` completes on the next try. To re-rank models, use `corti-bridge models`. The network steps are bounded (about 55 seconds worst case), so give the process at least a minute. A killed run still prints its one object, with `reason: "interrupted"`. A signal sent to the shell alone is handled once the network call in flight returns (up to 20 seconds); signalling the process group ends it at once. Treat success as exit 0 with `ok: true`.
+Re-running is safe and is the retry path for network and credential reasons: an existing `profile.env` and `models.env` are kept byte for byte, pins included (`models_written: false`, `models_present: true`), so a run that stopped at `models_unreachable` completes on the next try. `models_incomplete` is the exception: the kept file is the problem. To re-rank models, use `corti-bridge models`. The network steps are bounded (about 55 seconds worst case), so give the process at least a minute. A killed run still prints its one object, with `reason: "interrupted"`. A signal sent to the shell alone is handled once the network call in flight returns (up to 20 seconds); signalling the process group ends it at once. Treat success as exit 0 with `ok: true`.
 
 `corti-bridge doctor` exits 0 when every check is OK, 1 with warnings, and 2 with failures. A fresh install warns until the first launch starts a gateway, so callers should treat only 2 as broken.

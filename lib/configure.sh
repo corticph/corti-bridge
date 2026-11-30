@@ -116,6 +116,18 @@ configure_models() {
   return 0
 }
 
+# True when models.env loads the way a launch loads it (sourced under set -eu) and sets every tier
+# doctor requires. A rerun keeps the file as it is, so a truncated one would otherwise pass forever.
+configure_models_usable() {
+  env -u ANTHROPIC_DEFAULT_OPUS_MODEL -u ANTHROPIC_DEFAULT_SONNET_MODEL -u ANTHROPIC_DEFAULT_HAIKU_MODEL \
+    -u CLAUDE_CODE_MAX_CONTEXT_TOKENS sh -c '
+      set -eu
+      . "$1"
+      [ -n "${ANTHROPIC_DEFAULT_OPUS_MODEL:-}" ] && [ -n "${ANTHROPIC_DEFAULT_SONNET_MODEL:-}" ] &&
+        [ -n "${ANTHROPIC_DEFAULT_HAIKU_MODEL:-}" ] && [ -n "${CLAUDE_CODE_MAX_CONTEXT_TOKENS:-}" ]
+    ' sh "$1" </dev/null >/dev/null 2>&1
+}
+
 # JSON string body: control characters dropped, backslash and quote escaped.
 configure_json_str() {
   printf '%s' "$1" | LC_ALL=C tr -d '\000-\037' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
@@ -295,6 +307,10 @@ configure_run_verb() {
   ui_step "Configuring models"
   if ! configure_models; then
     CC_REASON="${CC_MODELS_FAIL:-models_unreachable}"
+  elif ! configure_models_usable "$CC_STATE_DIR/models.env"; then
+    ui_error "$(ui_tilde "$CC_STATE_DIR/models.env") won't load or is missing a tier - every launch would fail"
+    ui_explain "Re-detect it with: corti-bridge models --reset  (this also clears pinned tiers)"
+    CC_REASON=models_incomplete
   fi
 
   # Configure still completes without claude, but nothing can launch until it is installed.

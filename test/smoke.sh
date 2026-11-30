@@ -331,6 +331,20 @@ check "pin: auto-ranked tiers re-emit fresh" \
   "$(models_env_get "$_pindir/models.env" ANTHROPIC_DEFAULT_OPUS_MODEL)" "corti-s1"
 rm -rf "$_pindir"
 
+# --- models_configure: a failed write is a failure, never a half-written models.env ---
+_wfdir="$(mktemp -d)"
+printf 'OLD="1"\n' >"$_wfdir/models.env"
+_wf_out="$(
+  mktemp() { return 1; }
+  _wf_rc=0
+  CORTI_BEARER=dummy CORTI_BASE_URL=https://example.invalid models_configure "$_wfdir" 1 0 >/dev/null 2>&1 || _wf_rc=$?
+  printf '%s:%s' "$_wf_rc" "${CC_MODELS_FAIL:-}"
+)"
+check "write: failed write reports models_write_failed" "$_wf_out" "1:models_write_failed"
+check "write: failed write keeps the old file" "$(models_env_get "$_wfdir/models.env" OLD)" "1"
+check "write: failed write leaves no temp file" "$(ls "$_wfdir" | grep -c 'models.env.' || :)" "0"
+rm -rf "$_wfdir"
+
 # --- load_models_env: the wrapper exports CORTI_EXPERIMENTAL without aborting ---
 # The wrapper runs set -eu: a failing last command in load_models_env aborts every launch and
 # restart, so an unset CORTI_EXPERIMENTAL must fall through cleanly, and a set one must still be
@@ -511,6 +525,23 @@ EOF
   _pk_doc="$(_pk_env CORTI_BEARER=x CORTI_BASE_URL=https://ai.eu.corti.app/v1 PATH="$_pk/stubs:$PATH" "$B" doctor 2>/dev/null)" && _pk_rc=0 || _pk_rc=$?
   [ "$_pk_rc" != 2 ] && _pk_d2=yes || _pk_d2="no ($(printf '%s\n' "$_pk_doc" | grep '^\[FAIL\]' | head -3))"
   check "pkg: doctor on a configured npm install never exits 2" "$_pk_d2" "yes"
+
+  # A models.env a launch can't load is never reported ready, and setup leaves it for the user.
+  cp "$_pk/home/.corti-bridge/models.env" "$_pk/models.good"
+  { cat "$_pk/models.good"; printf 'CORTI_FOR'; } >"$_pk/home/.corti-bridge/models.env"
+  cp "$_pk/home/.corti-bridge/models.env" "$_pk/models.cut"
+  _pk_out="$(_pk_setup 000)" && _pk_rc=0 || _pk_rc=$?
+  check "pkg: setup truncated models.env exits 1" "$_pk_rc" "1"
+  check "pkg: setup truncated models.env reason" "$(printf '%s' "$_pk_out" | _pk_field reason)" '"models_incomplete"'
+  cmp -s "$_pk/models.cut" "$_pk/home/.corti-bridge/models.env" && _pk_same=yes || _pk_same=no
+  check "pkg: setup leaves a truncated models.env untouched" "$_pk_same" "yes"
+  : >"$_pk/home/.corti-bridge/models.env"
+  _pk_out="$(_pk_setup 000)" || :
+  check "pkg: setup empty models.env reason" "$(printf '%s' "$_pk_out" | _pk_field reason)" '"models_incomplete"'
+  sed 's/"//g' "$_pk/models.good" >"$_pk/home/.corti-bridge/models.env"
+  _pk_out="$(_pk_setup 000)" || :
+  check "pkg: setup accepts hand-edited unquoted values" "$(printf '%s' "$_pk_out" | _pk_field ok)" "true"
+  cp "$_pk/models.good" "$_pk/home/.corti-bridge/models.env"
 
   # A caller's timeout kill (SIGTERM) mid-fetch must never read as success: one object, ok:false.
   rm -rf "$_pk/home/.corti-bridge"

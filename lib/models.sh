@@ -258,9 +258,18 @@ models_configure() {
   # And for the skip-proactive-compaction switch: a stored "0" restores CLI-judged compaction.
   _md_env="$(printf '%s\n%s' "$_md_env" "$(models_unknown_window_line "$_md_file")")"
 
-  mkdir -p "$_md_dir"
-  # Trailing newline: command substitution strips it, and the wrapper sources this file.
-  printf '%s\n' "$_md_env" >"$_md_file"
+  # Temp-then-move: the wrapper sources this file on every launch, so a write cut short must never
+  # land as models.env. Callers suspend set -e, so a failed write has to return its own failure.
+  _md_tmp=''
+  if mkdir -p "$_md_dir" && _md_tmp="$(mktemp "$_md_dir/models.env.XXXXXX")" &&
+    printf '%s\n' "$_md_env" >"$_md_tmp" && mv "$_md_tmp" "$_md_file"; then
+    :
+  else
+    [ -z "$_md_tmp" ] || rm -f "$_md_tmp"
+    ui_warn "couldn't write $(ui_tilde "$_md_file")"
+    CC_MODELS_FAIL=models_write_failed
+    return 1
+  fi
   CC_MODELS_WROTE=1
   models_summary "$_md_file"
   ui_wrote "$(ui_tilde "$_md_file")"
