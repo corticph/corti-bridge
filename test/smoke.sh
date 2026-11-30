@@ -593,6 +593,13 @@ check "mode: worktree update refuses" "$(_im_update_rc)" "1"
 rm -f "$_im/.git" "$_im/setup.sh"
 check "mode: tree without setup.sh is the package" "$(_im_mode)" "package"
 check "mode: package update prints npm advice" "$(_im_update_rc)" "0"
+# A broken install still answers --json with one object; profile.sh is any lib but the emitter's own.
+rm -f "$_im/lib/profile.sh"
+_im_out="$(env HOME="$_im/home" CORTI_PROXY_DIR="$_im" sh "$_im/bin/corti-bridge" setup --json </dev/null 2>/dev/null)" && _im_rc=0 || _im_rc=$?
+check "broken: setup exits 1" "$_im_rc" "1"
+check "broken: setup prints one install_broken object" \
+  "$(printf '%s\n' "$_im_out" | node -e 'const o=JSON.parse(require("fs").readFileSync(0,"utf8"));process.stdout.write(o.ok+":"+o.reason+":"+o.install_mode)')" \
+  "false:install_broken:package"
 rm -rf "$_im"
 
 printf '\n'

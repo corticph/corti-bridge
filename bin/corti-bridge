@@ -370,8 +370,21 @@ case "${1:-}" in
     setup)
         # Configure only: an npm install has no wrapper to copy and no PATH to edit, and a caller
         # like corti-cli runs this headless right after installing. Creds come from the env.
-        if [ ! -f "$PROXY_DIR/lib/configure.sh" ]; then
-            echo "corti-bridge: setup needs the full lib (run ./setup.sh from your clone first, or set CORTI_PROXY_DIR)" >&2
+        _cc_missing=''
+        for _cc_lib in ui preflight models profile configure; do
+            [ -f "$PROXY_DIR/lib/$_cc_lib.sh" ] || _cc_missing="$_cc_missing $_cc_lib.sh"
+        done
+        if [ -n "$_cc_missing" ]; then
+            # The JSON emitter lives in the missing lib, so a scripted caller gets this reduced object.
+            case " $* " in
+                *" --json "*)
+                    _cc_v="$(pkg_field version)"
+                    case "$_cc_v" in '' | *[!0-9A-Za-z.+-]*) _cc_v=null ;; *) _cc_v="\"$_cc_v\"" ;; esac
+                    printf '{"ok":false,"reason":"install_broken","version":%s,"install_mode":"%s"}\n' \
+                        "$_cc_v" "$INSTALL_MODE"
+                    ;;
+            esac
+            echo "corti-bridge: setup needs the full lib (missing:$_cc_missing) — reinstall, or set CORTI_PROXY_DIR" >&2
             exit 1
         fi
         CC_REPO_DIR="$PROXY_DIR"

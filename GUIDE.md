@@ -377,9 +377,9 @@ The same tree ships two ways, and the wrapper works out which one it is running 
 
 ## Scripted setup
 
-`corti-bridge setup --json` is for tools that install the bridge and configure it headless (corti-cli does). It is the configure half of `./setup.sh`: dependency and credential checks, the Claude Code profile (`~/.claude`, the `--yes` default), and model detection into `models.env`. It never edits `PATH` or shell files and never prompts: `--json` implies `--yes`, and nothing reads a terminal. Credentials come only from `CORTI_BEARER` and `CORTI_BASE_URL` in its environment; the bearer is never printed.
+`corti-bridge setup --json` is for tools that install the bridge and configure it headless (corti-cli does). It is the configure half of `./setup.sh`: dependency and credential checks, the Claude Code profile (`~/.claude`, the `--yes` default), and model detection into `models.env`. It never edits `PATH` or shell files. With `--json` it never prompts either: `--json` implies `--yes`, and nothing reads a terminal (plain `corti-bridge setup` asks the profile question unless `--yes` is given). Credentials come only from `CORTI_BEARER` and `CORTI_BASE_URL` in its environment; the bearer is never printed.
 
-Progress goes to stderr. Stdout carries exactly one JSON object, also when a check aborts the run:
+Progress goes to stderr. Stdout carries exactly one JSON object, also when a check aborts the run or the process is killed. Two exceptions: `--json --help` leaves stdout empty and exits 0 (help configures nothing), and a broken install prints a reduced object with only `ok`, `reason` (`install_broken`), `version` and `install_mode`. `install_mode` is `package`, `clone` or `unknown` (a worktree or source tarball); `version` is `null` when `package.json` is unreadable.
 
 ```json
 {"ok":false,"reason":"models_unreachable","version":"1.2.0","install_mode":"package",
@@ -407,6 +407,7 @@ Exit code 0 means `ok: true`; 1 means not ready, and `reason` says why:
 | `claude_missing` | configuration finished, but `claude` is not on `PATH`, so nothing can launch yet |
 | `usage` | unknown option |
 | `interrupted` | killed by INT, TERM or HUP (exit 130, 143 or 129) |
+| `install_broken` | a file the setup verb needs is missing from the install (reduced object); reinstall |
 | `internal` | the run died without naming a reason |
 
 Re-running is safe and is the retry path for network and credential reasons: an existing `profile.env` and `models.env` are kept byte for byte, pins included (`models_written: false`, `models_present: true`), so a run that stopped at `models_unreachable` completes on the next try. `models_incomplete` is the exception: the kept file is the problem. To re-rank models, use `corti-bridge models`. The network steps are bounded (about 55 seconds worst case), so give the process at least a minute. A killed run still prints its one object, with `reason: "interrupted"`. A signal sent to the shell alone is handled once the network call in flight returns (up to 20 seconds); signalling the process group ends it at once. Treat success as exit 0 with `ok: true`.
