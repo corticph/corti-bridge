@@ -61,9 +61,12 @@ fi
 unset -f _self_dir 2>/dev/null || true
 unset _sd_p _sd_n _sd_t 2>/dev/null || true
 
-# Same .git test update and doctor already make, so the mode can never disagree with them.
+# clone uses the same -d .git test update and doctor make. The npm package never ships setup.sh, so
+# a source tree without a .git dir (a worktree, a source tarball) stays unknown, as it was before npm.
 if [ -d "$PROXY_DIR/.git" ]; then
     INSTALL_MODE=clone
+elif [ -f "$PROXY_DIR/setup.sh" ]; then
+    INSTALL_MODE=unknown
 elif [ -f "$PROXY_DIR/package.json" ] && [ -f "$PROXY_DIR/gateway.mjs" ]; then
     INSTALL_MODE=package
 else

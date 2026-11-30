@@ -542,6 +542,28 @@ touch "$_cl_tmp/gateway.mjs"
 check "clone: CORTI_PROXY_DIR beats self-resolution" "$(CORTI_PROXY_DIR="$_cl_tmp" sh "$REPO/bin/corti-bridge" --version 2>/dev/null)" "9.9.9"
 rm -rf "$_cl_tmp"
 
+# --- Install mode: only a tree without setup.sh is the npm package ---
+# A worktree (.git is a file) and a source tarball (no .git) must not get npm advice from update.
+_im="$(mktemp -d)"
+tar -cf - --exclude=.git --exclude=.context --exclude=test -C "$REPO" . | tar -xf - -C "$_im"
+_im_mode() {
+  env -u CORTI_BEARER -u CORTI_BASE_URL HOME="$_im/home" CORTI_PROXY_CONFIG_DIR="$_im/home/.cb" \
+    CORTI_PROXY_DIR="$_im" sh "$_im/bin/corti-bridge" setup --json </dev/null 2>/dev/null |
+    sed -n 's/.*"install_mode":"\([a-z]*\)".*/\1/p'
+}
+_im_update_rc() {
+  env HOME="$_im/home" CORTI_PROXY_DIR="$_im" CORTI_NO_UPDATE_CHECK=1 sh "$_im/bin/corti-bridge" update >/dev/null 2>&1 && echo 0 || echo $?
+}
+check "mode: source tarball is unknown" "$(_im_mode)" "unknown"
+check "mode: source tarball update refuses" "$(_im_update_rc)" "1"
+printf 'gitdir: /nonexistent/worktrees/x\n' >"$_im/.git"
+check "mode: worktree is unknown" "$(_im_mode)" "unknown"
+check "mode: worktree update refuses" "$(_im_update_rc)" "1"
+rm -f "$_im/.git" "$_im/setup.sh"
+check "mode: tree without setup.sh is the package" "$(_im_mode)" "package"
+check "mode: package update prints npm advice" "$(_im_update_rc)" "0"
+rm -rf "$_im"
+
 printf '\n'
 if [ "$FAILED" -eq 0 ]; then
   printf 'all checks passed\n'
