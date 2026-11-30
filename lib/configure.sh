@@ -132,11 +132,11 @@ configure_json_bool() {
 # The one object `setup --json` prints, from the EXIT trap so a ui_fatal exit still reports.
 # A fixed field list: nothing from the environment is echoed, the bearer least of all.
 configure_json_emit() {
-  _cf_rc=$?
   [ "${_CF_EMITTED:-0}" = 1 ] && return 0
   _CF_EMITTED=1
+  # ok only when the run reached its end: a shell exiting any other way never reports success.
   _cf_reason="${CC_REASON:-}"
-  if [ -z "$_cf_reason" ] && [ "$_cf_rc" != 0 ]; then _cf_reason=internal; fi
+  if [ -z "$_cf_reason" ] && [ "${_CF_DONE:-0}" != 1 ]; then _cf_reason=internal; fi
   _cf_ok=0
   [ -n "$_cf_reason" ] || _cf_ok=1
   _cf_missing=''
@@ -169,6 +169,12 @@ configure_json_emit() {
     "$(configure_json_val "$_cf_profile")" \
     "$(configure_json_val "$CC_STATE_DIR/profile.env")" \
     "$(configure_json_val "$CC_STATE_DIR")" >&3
+}
+
+# $1 = 128 + signal number, the status a default kill would have exited with.
+configure_json_signal() {
+  CC_REASON=interrupted
+  exit "$1"
 }
 
 configure_usage() {
@@ -212,7 +218,13 @@ configure_run_verb() {
     # Anything a lib or child writes to stdout lands on stderr; the result alone goes to fd 3.
     exec 3>&1 1>&2
     _CF_EMITTED=0
+    _CF_DONE=0
     trap configure_json_emit EXIT
+    # A caller's timeout kill must read as a failure. sh runs these only once the foreground child
+    # (a curl, at most 20s) returns; killing the process group ends that child at once.
+    trap 'configure_json_signal 129' HUP
+    trap 'configure_json_signal 130' INT
+    trap 'configure_json_signal 143' TERM
   fi
   for _cf_arg in "$@"; do
     case "$_cf_arg" in
@@ -221,6 +233,8 @@ configure_run_verb() {
       --experimental) CC_EXPERIMENTAL=1 ;;
       -h | --help)
         configure_usage
+        # Help configures nothing, so there is no result object to report.
+        _CF_EMITTED=1
         return 0
         ;;
       *)
@@ -292,6 +306,7 @@ configure_run_verb() {
   case "$CC_REASON" in
     '')
       printf 'Ready. Run: corti-bridge\n' >&2
+      _CF_DONE=1
       return 0
       ;;
     claude_missing)

@@ -463,6 +463,7 @@ done
 case "$_url" in */models*) ;; *) exit 0 ;; esac
 case "${STUB_CURL:-ok}" in
   000) printf '000'; exit 7 ;;
+  slow) : >"$STUB_MARK"; sleep 3; printf '000'; exit 7 ;;
   ok) printf '%s' "$STUB_CATALOG" >"$_out"; printf '200' ;;
   *) printf '{}' >"$_out"; printf '%s' "$STUB_CURL" ;;
 esac
@@ -510,6 +511,23 @@ EOF
   _pk_doc="$(_pk_env CORTI_BEARER=x CORTI_BASE_URL=https://ai.eu.corti.app/v1 PATH="$_pk/stubs:$PATH" "$B" doctor 2>/dev/null)" && _pk_rc=0 || _pk_rc=$?
   [ "$_pk_rc" != 2 ] && _pk_d2=yes || _pk_d2="no ($(printf '%s\n' "$_pk_doc" | grep '^\[FAIL\]' | head -3))"
   check "pkg: doctor on a configured npm install never exits 2" "$_pk_d2" "yes"
+
+  # A caller's timeout kill (SIGTERM) mid-fetch must never read as success: one object, ok:false.
+  rm -rf "$_pk/home/.corti-bridge"
+  # A plain command, not _pk_env: a backgrounded function runs in a subshell, and $! would be that.
+  env -u CORTI_PROXY_DIR -u CC_PROXY_DIR HOME="$_pk/home" CORTI_PROXY_CONFIG_DIR="$_pk/home/.corti-bridge" \
+    CORTI_PROXY_BIN_DIR="$_pk/bin" CORTI_PORT=45933 CORTI_NO_UPDATE_CHECK=1 NO_COLOR=1 \
+    CORTI_BEARER=x CORTI_BASE_URL=https://ai.eu.corti.app/v1 PATH="$_pk/stubs:$PATH" \
+    STUB_CURL=slow STUB_MARK="$_pk/fetching" "$B" setup --json </dev/null >"$_pk/sig.out" 2>/dev/null &
+  _pk_sig_pid=$!
+  _pk_wait=0
+  while [ ! -f "$_pk/fetching" ] && [ "$_pk_wait" -lt 50 ]; do sleep 0.2; _pk_wait=$((_pk_wait + 1)); done
+  kill -TERM "$_pk_sig_pid" 2>/dev/null || :
+  wait "$_pk_sig_pid" && _pk_rc=0 || _pk_rc=$?
+  check "pkg: setup killed by SIGTERM exits 143" "$_pk_rc" "143"
+  check "pkg: setup killed prints one object" "$(grep -c . "$_pk/sig.out")" "1"
+  check "pkg: setup killed is not ok" "$(_pk_field ok <"$_pk/sig.out")" "false"
+  check "pkg: setup killed reason" "$(_pk_field reason <"$_pk/sig.out")" '"interrupted"'
 
   _pk_env "$B" --stop >/dev/null 2>&1 && _pk_rc=0 || _pk_rc=$?
   check "pkg: --stop with no gateway exits 0" "$_pk_rc" "0"
