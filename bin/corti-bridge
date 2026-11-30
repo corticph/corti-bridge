@@ -390,8 +390,8 @@ case "${1:-}" in
         CC_REPO_DIR="$PROXY_DIR"
         CC_STATE_DIR="$CORTI_DIR"
         CC_SETUP_CMD="corti-bridge setup"
-        CC_REFRESH_CMD="corti-bridge models"
-        CC_PROFILE_HINT="edit $CORTI_DIR/profile.env"
+        CC_REFRESH_CMD="corti-bridge setup --fresh"
+        CC_PROFILE_HINT="run corti-bridge setup --fresh"
         CC_FATAL_FOOTER="Nothing was configured."
         CC_VERSION="$(pkg_field version)"
         export CC_REPO_DIR
@@ -475,7 +475,7 @@ corti-bridge — Claude Code on Corti models.
 Usage: corti-bridge [--anthropic] [args passed to claude]
        corti-bridge --stop
        corti-bridge --version
-       corti-bridge setup [--yes] [--json] [--experimental]
+       corti-bridge setup [--yes] [--json] [--fresh] [--experimental]
        corti-bridge restart
        corti-bridge doctor [--deep]
        corti-bridge models [--experimental] [--reset]

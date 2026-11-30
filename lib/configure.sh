@@ -43,7 +43,7 @@ configure_profile() {
 
   if [ -f "$_cc_pf" ] && [ "$CC_ASK_PROFILE" != 1 ]; then
     _cc_cur="$(models_env_get "$_cc_pf" CLAUDE_CONFIG_DIR || true)"
-    ui_detail "using $(ui_tilde "${_cc_cur:-$CC_STATE_DIR}") (${CC_PROFILE_HINT:-run ./setup.sh --fresh to change})"
+    ui_detail "using $(ui_tilde "${_cc_cur:-$CC_STATE_DIR}") (${CC_PROFILE_HINT:-run ./setup.sh --fresh} to change)"
     return 0
   fi
 
@@ -204,15 +204,17 @@ configure_usage() {
 corti-bridge setup — check dependencies and credentials, choose the Claude Code profile,
 and detect which Corti models back Claude Code's tiers.
 
-Usage: corti-bridge setup [--yes] [--json] [--experimental]
+Usage: corti-bridge setup [--yes] [--json] [--fresh] [--experimental]
 
   --yes           Never prompt: the recommended profile (~/.claude), detect models
   --json          Print one JSON result object on stdout (implies --yes); progress
                   stays on stderr
-  --experimental  Include beta models when detecting (first run only)
+  --fresh         Re-detect models from Corti and re-ask the profile choice, ignoring
+                  the existing models.env and profile.env (a pinned fable tier is kept)
+  --experimental  Include beta models when detecting (first run, or with --fresh)
 
-Never edits PATH or shell startup files. Re-running keeps an existing profile and model
-mapping; change models with: corti-bridge models
+Never edits PATH or shell startup files. Re-running without --fresh keeps the existing
+profile and model mapping; pick models per tier with: corti-bridge models
 Exit codes: 0 = ready, 1 = not ready (the JSON "reason" says why).
 USAGE
 }
@@ -254,6 +256,10 @@ configure_run_verb() {
       --yes) CC_ASSUME_YES=1 ;;
       --json) ;;
       --experimental) CC_EXPERIMENTAL=1 ;;
+      --fresh)
+        CC_DETECT_MODELS=1
+        CC_ASK_PROFILE=1
+        ;;
       -h | --help)
         configure_usage
         # Help configures nothing, so there is no result object to report.
@@ -323,7 +329,7 @@ configure_run_verb() {
     CC_REASON="${CC_MODELS_FAIL:-models_unreachable}"
   elif ! configure_models_usable "$CC_STATE_DIR/models.env"; then
     ui_error "$(ui_tilde "$CC_STATE_DIR/models.env") won't load or is missing a tier - every launch would fail"
-    ui_explain "Re-detect it with: corti-bridge models --reset  (this also clears pinned tiers)"
+    ui_explain "Re-detect it with: corti-bridge setup --fresh"
     CC_REASON=models_incomplete
   fi
 

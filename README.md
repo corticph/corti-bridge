@@ -127,8 +127,9 @@ Read directly from the shell — no local secrets file.
 
 ```bash
 npm i -g @corti/bridge@latest   # npm install
+corti-bridge setup --fresh      # npm: re-detect models when Corti's catalog changed
 corti-bridge update             # clone: pull + re-deploy the wrapper if it changed; refuses if anything needs a hand
-./setup.sh --fresh              # clone: additionally re-detect models when Corti's catalog changed (interactive)
+./setup.sh --fresh              # clone: re-detect models when Corti's catalog changed (interactive)
 ```
 
 Either way, the next `corti-bridge` launch restarts a gateway still running the old code.

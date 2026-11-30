@@ -486,9 +486,12 @@ EOF
   printf '#!/bin/sh\necho "2.1.999 (Claude Code)"\n' >"$_pk/stubs/claude"
   chmod +x "$_pk/stubs/curl" "$_pk/stubs/claude"
   _pk_cat='{"data":[{"id":"corti-s1","max_input_tokens":1048576},{"id":"corti-s1-mini","max_input_tokens":262144},{"id":"corti-s1-mini-instant","max_input_tokens":262144}]}'
+  # $1 = STUB_CURL mode; any further args go to setup.
   _pk_setup() {
+    _pk_mode="$1"
+    shift
     _pk_env CORTI_BEARER=pk-secret-bearer CORTI_BASE_URL=https://ai.eu.corti.app/v1 \
-      PATH="$_pk/stubs:$PATH" STUB_CATALOG="$_pk_cat" STUB_CURL="$1" "$B" setup --json </dev/null 2>"$_pk/err"
+      PATH="$_pk/stubs:$PATH" STUB_CATALOG="$_pk_cat" STUB_CURL="$_pk_mode" "$B" setup --json "$@" </dev/null 2>"$_pk/err"
   }
 
   _pk_out="$(_pk_setup 000)" || :
@@ -546,6 +549,25 @@ EOF
   _pk_out="$(_pk_setup 000)" || :
   check "pkg: setup accepts hand-edited unquoted values" "$(printf '%s' "$_pk_out" | _pk_field ok)" "true"
   cp "$_pk/models.good" "$_pk/home/.corti-bridge/models.env"
+
+  # --fresh means what ./setup.sh --fresh means: re-detect (a broken file included), keep a fable
+  # pin, re-rank the other tiers, and re-ask the profile, which --json answers with ~/.claude.
+  { cat "$_pk/models.good"; printf 'CORTI_FOR'; } >"$_pk/home/.corti-bridge/models.env"
+  _pk_out="$(_pk_setup ok --fresh)" || :
+  check "pkg: setup --fresh repairs a truncated models.env" \
+    "$(printf '%s' "$_pk_out" | _pk_field ok):$(printf '%s' "$_pk_out" | _pk_field models_written)" "true:true"
+  { cat "$_pk/models.good"
+    printf 'ANTHROPIC_DEFAULT_FABLE_MODEL="corti-s1-pinned"\nANTHROPIC_DEFAULT_FABLE_MODEL_PIN="1"\n'; } \
+    >"$_pk/home/.corti-bridge/models.env"
+  printf 'CLAUDE_CONFIG_DIR="%s"\n' "$_pk/custom-profile" >"$_pk/home/.corti-bridge/profile.env"
+  _pk_out="$(_pk_setup ok --fresh)" || :
+  _pk_mf="$_pk/home/.corti-bridge/models.env"
+  check "pkg: setup --fresh keeps the fable pin" \
+    "$(models_env_get "$_pk_mf" ANTHROPIC_DEFAULT_FABLE_MODEL):$(models_env_get "$_pk_mf" ANTHROPIC_DEFAULT_FABLE_MODEL_PIN)" "corti-s1-pinned:1"
+  check "pkg: setup --fresh re-ranks the other tiers" "$(models_env_get "$_pk_mf" ANTHROPIC_DEFAULT_OPUS_MODEL_PIN)" ""
+  check "pkg: setup --fresh --json resets the profile like ./setup.sh --fresh --yes" \
+    "$(models_env_get "$_pk/home/.corti-bridge/profile.env" CLAUDE_CONFIG_DIR)" "$_pk/home/.claude"
+  cp "$_pk/models.good" "$_pk_mf"
 
   # A profile.env that can't be written is a failure, not profile_written:true.
   mv "$_pk/home/.corti-bridge/profile.env" "$_pk/profile.good"

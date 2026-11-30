@@ -364,6 +364,7 @@ The same tree ships two ways, and the wrapper works out which one it is running 
 |---|---|---|
 | Install | `./setup.sh` copies `bin/corti-bridge` to `~/.local/bin`, baking the clone path into `PROXY_DIR` | `npm i -g @corti/bridge` links the bin into npm's prefix |
 | Configure | `./setup.sh` (same run) | `corti-bridge setup` |
+| Re-detect models | `./setup.sh --fresh` | `corti-bridge setup --fresh` |
 | Update | `corti-bridge update` (git pull) | `npm i -g @corti/bridge@latest`; `corti-bridge update` prints that command |
 | Update notice | once a day, commits behind `main` | none |
 | Uninstall | `./setup.sh --uninstall` | `npm rm -g @corti/bridge` |
@@ -404,13 +405,13 @@ Exit code 0 means `ok: true`; 1 means not ready, and `reason` says why:
 | `models_parse_failed` | the catalog came back but could not be ranked |
 | `profile_write_failed` | `profile.env` could not be written (read-only file, or a directory in its place) |
 | `models_write_failed` | `models.env` could not be written; any previous file is left as it was |
-| `models_incomplete` | an existing `models.env` won't load (a launch sources it) or lacks a tier; setup leaves it alone, so a rerun can't fix it: run `corti-bridge models --reset` (this clears pinned tiers) |
+| `models_incomplete` | an existing `models.env` won't load (a launch sources it) or lacks a tier; setup leaves it alone, so a plain rerun can't fix it: run `corti-bridge setup --fresh` |
 | `claude_missing` | configuration finished, but `claude` is not on `PATH`, so nothing can launch yet |
 | `usage` | unknown option |
 | `interrupted` | killed by INT, TERM or HUP (exit 130, 143 or 129) |
 | `install_broken` | a file the setup verb needs is missing from the install (reduced object); reinstall |
 | `internal` | the run died without naming a reason |
 
-Re-running is safe and is the retry path for network and credential reasons: an existing `profile.env` and `models.env` are kept byte for byte, pins included (`models_written: false`, `models_present: true`), so a run that stopped at `models_unreachable` completes on the next try. `models_incomplete` is the exception: the kept file is the problem. To re-rank models, use `corti-bridge models`. The network steps are bounded (about 55 seconds worst case), so give the process at least a minute. A killed run still prints its one object, with `reason: "interrupted"`. A signal sent to the shell alone is handled once the network call in flight returns (up to 20 seconds); signalling the process group ends it at once. Treat success as exit 0 with `ok: true`.
+Re-running is safe and is the retry path for network and credential reasons: an existing `profile.env` and `models.env` are kept byte for byte, pins included (`models_written: false`, `models_present: true`), so a run that stopped at `models_unreachable` completes on the next try. `models_incomplete` is the exception: the kept file is the problem. `--fresh` re-detects models and re-asks the profile, exactly as `./setup.sh --fresh` does: a pinned fable tier is kept, the other tiers are re-ranked, and under `--yes`/`--json` the profile goes back to `~/.claude`. To pick a model per tier, use `corti-bridge models`. The network steps are bounded (about 55 seconds worst case), so give the process at least a minute. A killed run still prints its one object, with `reason: "interrupted"`. A signal sent to the shell alone is handled once the network call in flight returns (up to 20 seconds); signalling the process group ends it at once. Treat success as exit 0 with `ok: true`.
 
 `corti-bridge doctor` exits 0 when every check is OK, 1 with warnings, and 2 with failures. A fresh install warns until the first launch starts a gateway, so callers should treat only 2 as broken.

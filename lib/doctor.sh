@@ -761,11 +761,11 @@ EOF
     _d_PKGNAME="${_d_PKGNAME:-<package>}"
     if [ "$_d_PKG" = 1 ]; then
         _d_SETUP="corti-bridge setup"
-        # A healthy file is refreshed in the picker, which shows pins; --reset (clears pins) is the repair.
-        _d_REFRESH="corti-bridge models"
-        _d_REPAIR="corti-bridge models --reset"
+        # The same verbs as a clone with setup.sh renamed; verifying needs no write, so it's --deep.
+        _d_REFRESH="corti-bridge setup --fresh"
+        _d_REPAIR="corti-bridge setup --fresh"
         _d_VERIFY="corti-bridge doctor --deep"
-        _d_REPROFILE="edit $(_d_tilde "$_d_CORTI_DIR/profile.env")"
+        _d_REPROFILE="run corti-bridge setup --fresh"
     else
         _d_SETUP="./setup.sh"
         _d_REFRESH="./setup.sh --fresh"
