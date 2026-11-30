@@ -1,0 +1,28 @@
+name: PR Title Check
+
+permissions:
+  pull-requests: read
+
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - edited
+
+jobs:
+  # Squash-merge titles become the commit subjects semantic-release versions from.
+  verify-pr-title:
+    name: Require conventional PR title
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify PR title
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          if ! printf '%s' "$TITLE" | grep -Eq '^(feat|fix|docs|chore|ci|refactor|perf|test|build|revert)(\([a-z0-9-]+\))?!?: .+'; then
+            # the title is not echoed: untrusted text on stdout can inject workflow commands
+            echo "::error title=PR title is not a Conventional Commit::Use type(scope)?!?: subject, e.g. \"fix(wrapper): keep PATH order\". Allowed types: feat fix docs chore ci refactor perf test build revert."
+            exit 1
+          fi
