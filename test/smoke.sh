@@ -390,6 +390,7 @@ if ! command -v npm >/dev/null 2>&1; then
   printf 'skip packaged mode (npm not installed)\n'
 else
   _pk="$SCRATCH/pkg"
+  _pk_name="$(sed -n 's/^  "name": "\(.*\)",$/\1/p' "$REPO/package.json")"
   mkdir -p "$_pk/tgz" "$_pk/home" "$_pk/bin" "$_pk/stubs"
   _pk_npm() { HOME="$_pk/home" npm_config_cache="$_pk/npm-cache" npm "$@" --no-audit --no-fund --loglevel=error; }
   _pk_tgz="$(cd "$REPO" && _pk_npm pack --pack-destination "$_pk/tgz" 2>/dev/null | tail -1)"
@@ -419,15 +420,19 @@ else
     *) _pk_vok="no ($_pk_v)" ;;
   esac
   check "pkg: --version prints a semver" "$_pk_vok" "yes"
+  # The gateway's PATH pin means the advisor child runs the package's bin/ by bare name.
+  _pk_root="$(cd "$_pk/prefix/lib/node_modules/$_pk_name" && pwd -P)"
+  check "pkg: bare name from the package bin/ resolves" \
+    "$(_pk_env PATH="$_pk_root/bin:/usr/bin:/bin" corti-bridge --version 2>/dev/null)" "$_pk_v"
   check "pkg: --help lists setup" "$(_pk_env "$B" --help 2>/dev/null | grep -c '^       corti-bridge setup')" "1"
   _pk_up="$(_pk_env "$B" update 2>&1)" && _pk_uprc=0 || _pk_uprc=$?
   check "pkg: update exits 0" "$_pk_uprc" "0"
-  case "$_pk_up" in *"npm i -g @corti/bridge@latest"*) _pk_upok=yes ;; *) _pk_upok=no ;; esac
+  case "$_pk_up" in *"npm i -g $_pk_name@latest"*) _pk_upok=yes ;; *) _pk_upok=no ;; esac
   check "pkg: update names the npm command" "$_pk_upok" "yes"
 
   _pk_doc="$(_pk_env "$B" doctor 2>/dev/null || true)"
   check "pkg: doctor ok on wrapper" "$(printf '%s\n' "$_pk_doc" | grep -c '^\[OK\] *wrapper *npm package')" "1"
-  check "pkg: doctor no wrapper/proxy-dir FAIL" "$(printf '%s\n' "$_pk_doc" | grep -c '^\[FAIL\] *\(wrapper\|proxy-dir\)')" "0"
+  check "pkg: doctor no wrapper/proxy-dir FAIL" "$(printf '%s\n' "$_pk_doc" | grep -Ec '^\[FAIL\] *(wrapper|proxy-dir)')" "0"
   check "pkg: doctor no rc-block WARN" "$(printf '%s\n' "$_pk_doc" | grep -c '^\[WARN\] *rc-block')" "0"
 
   # setup --json, no creds: one object, creds_missing, nothing written anywhere.

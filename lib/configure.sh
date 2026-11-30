@@ -235,10 +235,13 @@ configure_run_verb() {
 
   ui_step "corti-bridge setup${CC_VERSION:+ ($CC_VERSION)}"
 
-  # Root would leave root-owned state in the user's dir that later launches can't rewrite.
-  if [ "$(id -u 2>/dev/null || echo 1)" = 0 ] && [ "${CORTI_ALLOW_ROOT:-}" != 1 ]; then
-    ui_error "refusing to run setup as root"
-    ui_explain "Run it as your own user (set CORTI_ALLOW_ROOT=1 to override)."
+  # Root writing into another user's home (sudo keeps HOME) leaves state that user can't rewrite.
+  # Root in its own home, as in a container, is fine.
+  _cf_home_uid="$(ls -ldn "$HOME" 2>/dev/null | awk '{print $3}')"
+  if [ "$(id -u 2>/dev/null || echo 1)" = 0 ] && [ -n "$_cf_home_uid" ] && [ "$_cf_home_uid" != 0 ] &&
+    [ "${CORTI_ALLOW_ROOT:-}" != 1 ]; then
+    ui_error "refusing to run setup as root in another user's home ($(ui_tilde "$HOME"))"
+    ui_explain "Run it as that user, without sudo (set CORTI_ALLOW_ROOT=1 to override)."
     CC_REASON=root_refused
     return 1
   fi

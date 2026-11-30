@@ -148,9 +148,11 @@ gateway_start() {
         echo "corti-bridge: run ./setup.sh from your clone to install the wrapper, or set CORTI_PROXY_DIR to the clone path" >&2
         exit 1
     fi
-    # The advisor child is spawned by bare name from the gateway's PATH; bin/ holds only this
-    # wrapper, so the child always runs from the install that started the gateway.
-    PATH="$PROXY_DIR/bin:$PATH" CORTI_BUILD_ID="$(build_id)" CORTI_CRED_ID="$(cred_id)" \
+    # The advisor child is spawned by bare name from the gateway's PATH. npm's bin dir can drop off
+    # PATH (another Node version, npx), so an npm install pins its own bin/, which holds only this wrapper.
+    _gs_path="$PATH"
+    if [ "$INSTALL_MODE" = package ]; then _gs_path="$PROXY_DIR/bin:$PATH"; fi
+    PATH="$_gs_path" CORTI_BUILD_ID="$(build_id)" CORTI_CRED_ID="$(cred_id)" \
         nohup node "$PROXY_DIR/gateway.mjs" >> "$CORTI_DIR/gateway.log" 2>&1 &
     # Temp-then-move so a concurrent reader never sees a half-written pid.
     printf '%s' "$!" > "$PID_FILE.tmp" && mv "$PID_FILE.tmp" "$PID_FILE"
