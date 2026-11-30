@@ -39,7 +39,8 @@ tar -cf - --exclude=.git --exclude=.context -C "$REPO" . | tar -xf - -C "$SCRATC
 git -C "$SCRATCH/up" init -q -b main
 git -C "$SCRATCH/up" add -A
 git -C "$SCRATCH/up" commit -qm base
-git init -q --bare "$SCRATCH/origin.git"
+# Named branch: stock git still defaults to master, and the clone below would then check out nothing.
+git init -q --bare -b main "$SCRATCH/origin.git"
 git -C "$SCRATCH/up" remote add origin "$SCRATCH/origin.git"
 git -C "$SCRATCH/up" push -q origin main
 git clone -q "$SCRATCH/origin.git" "$SCRATCH/clone"
