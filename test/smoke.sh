@@ -319,8 +319,9 @@ CLAUDE_CODE_MAX_CONTEXT_TOKENS="1048576"
 PINENV
 models_fetch_catalog() { printf '{"data":[{"id":"corti-s1","max_input_tokens":262144}]}'; }
 models_fingerprint() { :; }
-( CORTI_PROXY_CONFIG_DIR="$_pindir" CORTI_BEARER=dummy CORTI_BASE_URL=https://example.invalid \
+( umask 022; CORTI_PROXY_CONFIG_DIR="$_pindir" CORTI_BEARER=dummy CORTI_BASE_URL=https://example.invalid \
   models_configure "$_pindir" 1 0 ) >/dev/null 2>&1
+check "write: models.env keeps the umask mode, not mktemp's 0600" "$(ls -l "$_pindir/models.env" | cut -c1-10)" "-rw-r--r--"
 check "pin: pin id survives the refresh" \
   "$(models_env_get "$_pindir/models.env" ANTHROPIC_DEFAULT_FABLE_MODEL)" "corti-s1-mega"
 check "pin: pin flag still set" \

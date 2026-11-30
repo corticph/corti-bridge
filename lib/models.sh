@@ -261,8 +261,10 @@ models_configure() {
   # Temp-then-move: the wrapper sources this file on every launch, so a write cut short must never
   # land as models.env. Callers suspend set -e, so a failed write has to return its own failure.
   _md_tmp=''
+  # mktemp creates 0600; a plain write honoured the umask, so the moved file is given that mode.
+  _md_mode="$(umask -S | tr -d x)"
   if mkdir -p "$_md_dir" && _md_tmp="$(mktemp "$_md_dir/models.env.XXXXXX")" &&
-    printf '%s\n' "$_md_env" >"$_md_tmp" && mv "$_md_tmp" "$_md_file"; then
+    printf '%s\n' "$_md_env" >"$_md_tmp" && chmod "$_md_mode" "$_md_tmp" && mv "$_md_tmp" "$_md_file"; then
     :
   else
     [ -z "$_md_tmp" ] || rm -f "$_md_tmp"
