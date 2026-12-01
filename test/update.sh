@@ -127,9 +127,12 @@ CORTI_BEARER=test
 CORTI_NO_UPDATE_CHECK=1 sh "$BRIDGE" >/dev/null 2>&1
 
 # --- M. the one-time migrate notice: a clone that is not behind still gets it, once ------
-check "migrate notice: not in print mode" "$(launch_count 'corti-bridge migrate' -p hi)" "0"
-check "migrate notice: shown after a session" "$(launch_count 'corti-bridge migrate')" "1"
-check "migrate notice: shown only once" "$(launch_count 'corti-bridge migrate')" "0"
+# The clone's unbaked bin locates its own tree, so the notice runs without CORTI_PROXY_DIR.
+migrate_count() { env -u CORTI_PROXY_DIR sh "$BRIDGE" "$@" 2>&1 | grep -c 'corti-bridge migrate' || :; }
+check "migrate notice: not while CORTI_PROXY_DIR is set" "$(launch_count 'corti-bridge migrate')" "0"
+check "migrate notice: not in print mode" "$(migrate_count -p hi)" "0"
+check "migrate notice: shown after a session" "$(migrate_count)" "1"
+check "migrate notice: shown only once" "$(migrate_count)" "0"
 
 # --- E-H. the notice and its guards -----------------------------------------------------
 echo "// up1" >> "$SCRATCH/up/translate.mjs"

@@ -309,8 +309,10 @@ update_notice() {
 # commits-behind notice, plus clone only (update_enabled also passes npm installs).
 migrate_notice_due() {
     [ "$INSTALL_MODE" = clone ] || return 1
-    update_enabled "$@" || return 1
-    [ ! -f "$CORTI_DIR/migrate.noticed" ]
+    [ ! -f "$CORTI_DIR/migrate.noticed" ] || return 1
+    # migrate refuses while CORTI_PROXY_DIR is set, so don't advertise it.
+    [ -z "${CORTI_PROXY_DIR:-}" ] || return 1
+    update_enabled "$@"
 }
 
 migrate_notice() {
@@ -319,7 +321,7 @@ migrate_notice() {
     echo "corti-bridge: now also an npm package. To switch this install over:" >&2
     echo "  npm i -g ${_u_pkg:-@corti/bridge}" >&2
     echo "  corti-bridge migrate" >&2
-    mkdir -p "$CORTI_DIR" && : > "$CORTI_DIR/migrate.noticed" 2>/dev/null || true
+    { mkdir -p "$CORTI_DIR" && printf "" > "$CORTI_DIR/migrate.noticed"; } 2>/dev/null || true
 }
 
 # --stop / --restart bypass the credential and claude-installed guards: --stop needs
@@ -548,7 +550,8 @@ Usage: corti-bridge [--anthropic] [args passed to claude]
                An npm install prints the npm command instead
   upgrade      Alias for update
   migrate      Move a clone install (./setup.sh) onto the npm install: removes the clone's
-               wrapper and its PATH block, keeps ~/.corti-bridge and the clone itself
+               wrapper (and its PATH block when nothing else uses that directory); keeps
+               ~/.corti-bridge and the clone itself
   doctor       Run diagnostics on the install, gateway, and state (no creds needed)
   doctor --deep  Also probe Corti's /models endpoint (active; needs CORTI_BEARER)
   models       Interactively pick which Corti model backs each tier (needs creds)

@@ -656,15 +656,19 @@ EOF
   ln -s "$_pk/src/bin/corti-bridge" "$_mg/other/bin/corti-bridge"
   _mg_run "$_mg_h/.local/bin:$_mg/other/bin:$_pk/prefix/bin:/usr/bin:/bin" "$_mg_c" && _pk_rc=0 || _pk_rc=$?
   check "migrate: a source tree next on PATH refuses" "$_pk_rc:$([ -f "$_mg_c" ] && echo kept):$(grep -c 'not an npm install' "$_mg/out")" "1:kept:1"
+  ln -sf "$_pk/src/bin/corti-bridge" "$_mg_c"
+  _mg_run - "$B" && _pk_rc=0 || _pk_rc=$?
+  check "migrate: a symlink into a clone refuses" "$_pk_rc:$([ -L "$_mg_c" ] && echo kept):$(grep -c 'symlink into the source tree' "$_mg/out")" "1:kept:1"
+  rm -f "$_mg_c"
   printf '#!/bin/sh\necho mine\n' >"$_mg/foreign" && chmod +x "$_mg/foreign" && cp "$_mg/foreign" "$_mg_c"
   _mg_run - "$B" && _pk_rc=0 || _pk_rc=$?
   check "migrate: a foreign file at the wrapper path refuses" "$_pk_rc:$(cmp -s "$_mg/foreign" "$_mg_c" && echo kept):$(grep -c 'not a corti-bridge clone wrapper' "$_mg/out")" "1:kept:1"
 
   # Another program in the bin dir keeps the PATH block.
   _mg_reset
-  : >"$_mg_h/.local/bin/other-tool"
-  _mg_run - "$_mg_c" && _pk_rc=0 || _pk_rc=$?
-  check "migrate: wrapper removed" "$_pk_rc:$([ -e "$_mg_c" ] && echo kept || echo gone)" "0:gone"
+  printf "" >"$_mg_h/.local/bin/other-tool"
+  _mg_run - "$B" && _pk_rc=0 || _pk_rc=$?
+  check "migrate: run by the npm install removes the wrapper" "$_pk_rc:$([ -e "$_mg_c" ] && echo kept || echo gone)" "0:gone"
   check "migrate: other programs keep the PATH block" "$(count_markers "$_mg/dotfiles/zshrc")" "1"
   rm -f "$_mg_h/.local/bin/other-tool"
 

@@ -1,6 +1,5 @@
 # shellcheck shell=sh
-# migrate verb: move a clone install onto the npm install. Sourced by bin/corti-bridge after
-# ui.sh, pathrc.sh and doctor.sh; uses the wrapper's _self_dir, gateway_health and CORTI_DIR.
+# migrate verb (clone → npm install), sourced by bin/corti-bridge after ui, pathrc and doctor.
 # Everything before the wrapper is deleted only reads, so a refusal leaves the machine as it was.
 
 _mg_refuse() {
@@ -71,7 +70,16 @@ migrate_run() {
     _mg_c="$_mg_bin/corti-bridge"
     _mg_cdir="$(_mg_phys_dir "$_mg_c")"
 
-    # 1. The clone wrapper. A symlink there is npm's own bin (npm prefix ~/.local).
+    # 1. The clone wrapper. A symlink there is npm's own bin (npm prefix ~/.local), or a
+    # hand-made link into a clone, which this command did not create and will not remove.
+    if [ -L "$_mg_c" ]; then
+        _mg_t="$(_self_dir "$_mg_c")"
+        if [ -n "$_mg_t" ] && { [ -e "$_mg_t/.git" ] || [ -e "$_mg_t/setup.sh" ]; }; then
+            _mg_refuse "$(ui_tilde "$_mg_c") is a symlink into the source tree $(ui_tilde "$_mg_t")" \
+                "Remove the link yourself, then run corti-bridge migrate again."
+            return 1
+        fi
+    fi
     if [ ! -e "$_mg_c" ] || [ -L "$_mg_c" ]; then
         while IFS= read -r _mg_w; do
             [ -n "$_mg_w" ] && _mg_is_clone_wrapper "$_mg_w" || continue
@@ -82,7 +90,7 @@ migrate_run() {
 $(_d_installs_on_path)
 EOF
         ui_detail "no clone install at $(ui_tilde "$_mg_c"): nothing to migrate"
-        mkdir -p "$CORTI_DIR" && : >"$CORTI_DIR/migrate.noticed"
+        { mkdir -p "$CORTI_DIR" && printf "" >"$CORTI_DIR/migrate.noticed"; } 2>/dev/null || true
         return 0
     fi
     if ! _mg_is_clone_wrapper "$_mg_c"; then
@@ -130,13 +138,14 @@ EOF
         ui_detail "kept the PATH line for $(ui_tilde "$_mg_bin"): other programs there may need it"
     fi
 
-    mkdir -p "$CORTI_DIR" && : >"$CORTI_DIR/migrate.noticed"
+    { mkdir -p "$CORTI_DIR" && printf "" >"$CORTI_DIR/migrate.noticed"; } 2>/dev/null || true
     ui_blank
     printf 'corti-bridge now runs from %s.\n' "$(ui_tilde "$_mg_s")" >&2
     printf 'Open a new terminal for the change to take effect.\n' >&2
-    # Same-version code has the same build id, so the gateway does not restart by itself, and it
+    # Same-version code has the same build id, so this gateway does not restart by itself, and it
     # reads its prompt files from the clone.
-    if gateway_is_ours "$(gateway_health)"; then
+    _mg_gpid="$(gateway_pid || true)"
+    if [ -n "$_mg_gpid" ] && ps -o command= -p "$_mg_gpid" 2>/dev/null | grep -qF "$_mg_clone/gateway.mjs"; then
         printf 'A gateway is still running the clone, and its advisor consults can fail until it restarts:\n' >&2
         printf 'run corti-bridge restart when no session is open,\n' >&2
         printf 'then delete %s yourself if you want it gone.\n' "$(ui_tilde "$_mg_clone")" >&2
