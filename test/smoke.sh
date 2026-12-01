@@ -878,6 +878,8 @@ check "mode: worktree update refuses" "$(_im_update_rc)" "1"
 rm -f "$_im/.git" "$_im/setup.sh"
 check "mode: tree without setup.sh is the package" "$(_im_mode)" "package"
 check "mode: package update prints npm advice" "$(_im_update_rc)" "0"
+check "broken: doctor exits 2 without its lib" \
+  "$(mv "$_im/lib/doctor.sh" "$_im/doctor.sh.off"; env HOME="$_im/home" CORTI_PROXY_DIR="$_im" sh "$_im/bin/corti-bridge" doctor >/dev/null 2>&1 && echo 0 || echo $?; mv "$_im/doctor.sh.off" "$_im/lib/doctor.sh")" "2"
 # A broken install still answers --json with one object; profile.sh is any lib but the emitter's own.
 rm -f "$_im/lib/profile.sh"
 _im_out="$(env HOME="$_im/home" CORTI_PROXY_DIR="$_im" sh "$_im/bin/corti-bridge" setup --json </dev/null 2>/dev/null)" && _im_rc=0 || _im_rc=$?
