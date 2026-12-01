@@ -1,6 +1,11 @@
 name: ci
 
-on: [push]
+# PRs (forks included) get the tests; main and v* tags also need them ahead of release and publish.
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
