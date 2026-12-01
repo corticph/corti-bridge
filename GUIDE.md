@@ -16,6 +16,8 @@ This is a reference, not a tutorial. For install and run, see the [README](READM
 - [Known degradations (openai mode)](#known-degradations-openai-mode)
 - [`anthropic` mode](#anthropic-mode)
 - [PATH and uninstalling](#path-and-uninstalling)
+- [Install modes](#install-modes)
+- [Scripted setup](#scripted-setup)
 
 ## The translation layer
 
@@ -73,7 +75,7 @@ A tier takes the first `[size, speed]` shape it can fill from an explicit shape 
 
 Sorting rather than scanning keeps every pick independent of the order the API returned. An unfilled tier borrows the one above it; nothing sits above opus, so it takes the roomiest model by context window. A fable that only repeats opus is not a tier — but a name comparison is not enough to tell (see [the fingerprint probe](#the-fingerprint-probe)).
 
-`CLAUDE_CODE_MAX_CONTEXT_TOKENS` is derived from the roomiest resolved tier — the harness enforces one global context ceiling, so a fable pinned to a longer-window model lifts it even when opus ranked shorter. Not hardcoded. The gateway's own overflow backstop is a separate fixed constant that does *not* follow the mapping; it only catches absurd bodies, because upstream's 400 is authoritative for whichever model was actually called.
+`CLAUDE_CODE_MAX_CONTEXT_TOKENS` is derived from the roomiest resolved tier — the harness enforces one global context ceiling, so a fable picked with a longer-window model lifts it even when opus ranked shorter. Not hardcoded. The gateway's own overflow backstop is a separate fixed constant that does *not* follow the mapping; it only catches absurd bodies, because upstream's 400 is authoritative for whichever model was actually called.
 
 ### Capability derivation
 
@@ -98,7 +100,7 @@ A fable that would only repeat the opus pick is dropped, and a name comparison i
 
 ### Changing the mapping
 
-Edit `models.env` directly — hand edits stick until the next `--fresh` overwrites the file — or re-detect:
+Edit `models.env` directly — hand edits stick until the next `--fresh` overwrites the file — or re-detect from scratch (no earlier choice or pin carries over; the experimental, forward-thinking and window-enforcement settings do):
 
 ```bash
 ./setup.sh --fresh                    # GA models only
@@ -117,9 +119,9 @@ corti-bridge models --reset           # clear all pins and re-rank from scratch
 
 The picker fetches the catalog on the spot and writes `models.env` with a `_PIN=1` line for any tier you changed; pressing Enter keeps the auto-rank pick and unpins. Its candidate lists come from the same `lib/models.mjs` as the ranker, so the menu and the auto-rank can't drift.
 
-### Pinning the fable tier
+### Pins
 
-You can pin the fable tier by hand: add `ANTHROPIC_DEFAULT_FABLE_MODEL_PIN="1"` to `models.env` beside the `ANTHROPIC_DEFAULT_FABLE_MODEL` you want (`_NAME` and `_SUPPORTED_CAPABILITIES` ride along if present). A pinned model is carried through verbatim — it survives `--fresh`, bypasses the duplicate check, and doesn't need to be in the catalog at all. It's the one hand-added line a refresh preserves.
+A pin (`_PIN="1"` beside a tier) marks a model you chose in the picker rather than one the ranker picked; `corti-bridge models` shows it as "(pinned)". It lasts until the next detection: `--fresh` and `models --reset` both start from scratch, so to keep a choice across a refresh, pick it again in `corti-bridge models`. To use a model as fable, pick it there (`--experimental` lists beta models too).
 
 ## Claude Code profile
 
@@ -351,3 +353,66 @@ Nothing it writes takes effect in the terminal you ran it from — a script can'
 ```
 
 removes the wrapper and the PATH block. It leaves `~/.corti-bridge` alone, since that's your model mapping and profile choice, and prints the path so you can delete it yourself.
+
+An npm install writes nothing outside npm's prefix and `~/.corti-bridge`: `npm rm -g @corti/bridge` removes it, and the state directory stays for the same reason.
+
+## Install modes
+
+The same tree ships two ways, and the wrapper works out which one it is running from at startup:
+
+| | clone | npm package |
+|---|---|---|
+| Install | `./setup.sh` copies `bin/corti-bridge` to `~/.local/bin`, baking the clone path into `PROXY_DIR` | `npm i -g @corti/bridge` links the bin into npm's prefix |
+| Configure | `./setup.sh` (same run) | `corti-bridge setup` |
+| Re-detect models | `./setup.sh --fresh` | `corti-bridge setup --fresh` |
+| Update | `corti-bridge update` (git pull) | `npm i -g @corti/bridge@latest`; `corti-bridge update` prints that command |
+| Update notice | once a day, commits behind `main` | once a day, a newer release on npm (`npm view`, cached; a prerelease install is never prompted) |
+| Uninstall | `./setup.sh --uninstall` | `npm rm -g @corti/bridge` |
+
+- **Finding the code.** `PROXY_DIR` comes from `CORTI_PROXY_DIR` if set, then the path `setup.sh` baked in, then the wrapper's own location: it follows `$0` through symlinks (npm's bin is a relative symlink) and takes the physical directory above `bin/`. Running `bin/corti-bridge` straight from a clone therefore works without `setup.sh`.
+- **The mode** is `clone` when that directory has a `.git` directory (the test the update check and doctor already make, so `npm link` of a clone behaves as a clone). It is `package` when it has `package.json` but no `setup.sh`: the published package never ships `setup.sh`. Anything else is `unknown`, which covers a git worktree (`.git` is a file) and a source tarball. Those behave as they did before npm packaging: `update` refuses ("not a git clone") and doctor runs its clone checks. `setup --json` reports the mode as `install_mode`.
+- **One gateway, shared state.** Both modes use port 4192, the same pid file, and `~/.corti-bridge`. With a clone and an npm install both on `PATH`, whichever comes first runs, and once their code differs each launch sees the other's gateway as a stale build and restarts it, dropping that install's live sessions. Keep one install; `doctor` lists every `corti-bridge` on `PATH`. The same applies to npm installs under two Node versions (nvm, fnm): each version has its own copy and its own bin directory.
+- **The advisor child runs from the gateway's own install.** The gateway spawns it as a bare `corti-bridge` from its own `PATH`. An npm install's bin directory can drop off that `PATH` (another Node version, `npx`), so for npm installs the wrapper puts `$PROXY_DIR/bin` first on the gateway's `PATH`; that directory holds only the unbaked wrapper, which resolves to the same tree. Clone installs keep today's lookup.
+- **Upgrading under a running gateway.** The gateway holds its code in memory; `npm i -g` replaces the files underneath it. The next launch sees a new build fingerprint and restarts it. Until then a session keeps the old code, and an advisor consult started while npm is mid-replace can fail once.
+- **Versions.** `corti-bridge --version` prints `package.json`'s version. Releases set it at publish time; a clone reports the placeholder `0.0.0-development`.
+
+## Scripted setup
+
+`corti-bridge setup --json` is for tools that install the bridge and configure it headless (corti-cli does). It is the configure half of `./setup.sh`: dependency and credential checks, the Claude Code profile (`~/.claude`, the `--yes` default), and model detection into `models.env`. It never edits `PATH` or shell files. With `--json` it never prompts either: `--json` implies `--yes`, and nothing reads a terminal (plain `corti-bridge setup` asks the profile question unless `--yes` is given). Credentials come only from `CORTI_BEARER` and `CORTI_BASE_URL` in its environment; the bearer is never printed.
+
+Progress goes to stderr. Stdout carries exactly one JSON object, also when a check aborts the run or the process is killed. Two exceptions: `--json --help` leaves stdout empty and exits 0 (help configures nothing), and a broken install prints a reduced object with only `ok`, `reason` (`install_broken`), `version` and `install_mode`. `install_mode` is `package`, `clone` or `unknown` (a worktree or source tarball); `version` is `null` when `package.json` is unreadable.
+
+```json
+{"ok":false,"reason":"models_unreachable","version":"1.2.0","install_mode":"package",
+ "claude_found":true,"creds":true,"missing":[],"http_status":null,
+ "models_written":false,"models_present":false,"models_file":"/home/me/.corti-bridge/models.env",
+ "profile_written":true,"profile_dir":"/home/me/.claude",
+ "profile_file":"/home/me/.corti-bridge/profile.env","state_dir":"/home/me/.corti-bridge"}
+```
+
+Exit code 0 means `ok: true`; 1 means not ready, and `reason` says why:
+
+| reason | meaning |
+|---|---|
+| `creds_missing` | `CORTI_BEARER` or `CORTI_BASE_URL` unset (`missing` names which); nothing written |
+| `base_url_invalid` | `CORTI_BASE_URL` is not `https://ai.<env>.corti.app/v1`; nothing written |
+| `node_missing`, `node_too_old`, `curl_missing` | a hard dependency is absent; nothing written |
+| `root_refused` | run as root (would leave root-owned state); `CORTI_ALLOW_ROOT=1` overrides |
+| `state_dir_unwritable` | `~/.corti-bridge` (or `CORTI_PROXY_CONFIG_DIR`) can't be created or written |
+| `models_unreachable` | Corti's `/models` did not answer (network, VPN, DNS) |
+| `credentials_rejected` | `/models` answered 401 or 400 (`http_status` says which) |
+| `models_http_error` | `/models` answered another non-200 status (`http_status`) |
+| `models_parse_failed` | the catalog came back but could not be ranked |
+| `profile_incomplete` | an existing `profile.env` won't load (a launch sources it); setup leaves it alone: run `corti-bridge setup --fresh` |
+| `profile_write_failed` | `profile.env` could not be written (read-only file, or a directory in its place) |
+| `models_write_failed` | `models.env` could not be written; any previous file is left as it was |
+| `models_incomplete` | an existing `models.env` won't load (a launch sources it) or lacks a tier; setup leaves it alone, so a plain rerun can't fix it: run `corti-bridge setup --fresh` |
+| `claude_missing` | configuration finished, but `claude` is not on `PATH`, so nothing can launch yet |
+| `usage` | unknown option |
+| `interrupted` | killed by INT, TERM or HUP (exit 130, 143 or 129) |
+| `install_broken` | a file the setup verb needs is missing from the install (reduced object); reinstall |
+| `internal` | the run died without naming a reason |
+
+Re-running is safe and is the retry path for network and credential reasons: an existing `profile.env` and `models.env` are kept byte for byte, pins included (`models_written: false`, `models_present: true`), so a run that stopped at `models_unreachable` completes on the next try. `models_incomplete` is the exception: the kept file is the problem. `--fresh` re-detects models from scratch and re-asks the profile, exactly as `./setup.sh --fresh` does: no pinned tier is kept, and under `--yes`/`--json` the profile goes back to `~/.claude`. To pick a model per tier, use `corti-bridge models`. The network steps are bounded (about 55 seconds worst case), so give the process at least a minute. A killed run still prints its one object, with `reason: "interrupted"`. A signal sent to the shell alone is handled once the network call in flight returns (up to 20 seconds); signalling the process group ends it at once. Treat success as exit 0 with `ok: true`.
+
+`corti-bridge doctor` exits 0 when every check is OK, 1 with warnings, and 2 with failures. A fresh install warns until the first launch starts a gateway, so callers should treat only 2 as broken.

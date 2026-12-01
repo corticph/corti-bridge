@@ -24,6 +24,16 @@ Run Claude Code on [Corti Models](https://docs.corti.ai/models/welcome.md) — a
 
 Requires a Corti account (`CORTI_BEARER`/`CORTI_BASE_URL` from `npx @corti/cli models init` — see the [Corti Models docs](https://docs.corti.ai/models/welcome.md)) and Node.js 20+. POSIX `sh`, so it runs under any shell.
 
+From npm (macOS and Linux):
+
+```bash
+npm i -g @corti/bridge
+corti-bridge setup   # checks deps + creds, picks the profile and models; never edits PATH
+corti-bridge         # starts the gateway if needed, then launches claude
+```
+
+From a clone (follows `main`; `corti-bridge update` pulls it):
+
 ```bash
 git clone https://github.com/corticph/corti-bridge
 cd corti-bridge
@@ -31,7 +41,7 @@ cd corti-bridge
 corti-bridge   # starts the gateway if needed, then launches claude
 ```
 
-Re-running `./setup.sh` is safe; `--yes` skips the prompts for an unattended install.
+Re-running either setup is safe; `--yes` skips the prompts for an unattended install. Both installs share `~/.corti-bridge`, so keep one: with both, whichever comes first on `PATH` runs, and `corti-bridge doctor` warns about it. Scripts can run `corti-bridge setup --json` for a machine-readable result ([GUIDE.md](GUIDE.md#scripted-setup)).
 
 &nbsp;
 
@@ -39,11 +49,13 @@ Re-running `./setup.sh` is safe; `--yes` skips the prompts for an unattended ins
 
 ```bash
 corti-bridge                 # start the gateway if needed, then launch claude
+corti-bridge setup           # npm install: check deps + creds, pick profile and models (--fresh re-detects)
 corti-bridge models          # pick which Corti model backs each tier
 corti-bridge doctor          # diagnose the install, gateway, and state
 corti-bridge theme           # print the lime-mascot TUI theme + install steps
 corti-bridge restart         # stop then start (needs CORTI_BEARER/CORTI_BASE_URL)
 corti-bridge --stop          # stop the gateway
+corti-bridge --version       # print the corti-bridge version
 corti-bridge help            # full reference
 corti-bridge --anthropic     # pass-through mode (escape hatch; some features unavailable)
 ```
@@ -54,7 +66,16 @@ The gateway runs on `127.0.0.1:4192` and outlives any single session; the wrappe
 
 ## Staying up to date
 
-`corti-bridge` checks once a day whether `main` has moved, and tells you at the end of a session:
+**npm install:** `corti-bridge` asks the npm registry once a day, in the background, whether a newer release exists, and tells you at the end of a session:
+
+```
+corti-bridge: 1.3.0 is available (you have 1.2.0).
+  npm i -g @corti/bridge@latest
+```
+
+`corti-bridge update` prints the same command, and the next launch restarts a gateway still running the old code. `CORTI_NO_UPDATE_CHECK=1` turns the check off.
+
+**Clone:** `corti-bridge` checks once a day whether `main` has moved, and tells you at the end of a session:
 
 ```
 corti-bridge: 3 new commits on main.
@@ -71,7 +92,7 @@ The check is a `git fetch` against the clone's own origin — no account, no tel
 
 The default `openai` mode is a translating gateway: Anthropic Messages in, OpenAI Chat Completions to `CORTI_BASE_URL`, responses translated back. `--anthropic` is a thin pass-through with no translation — an escape hatch only, since streaming drops input-token accounting (context and cost readouts stop working). See [GUIDE.md](GUIDE.md) for the full mechanics, trade-offs, and known degradations.
 
-Model mapping lives in `~/.corti-bridge/models.env`, written by `setup.sh` from Corti's catalog. The wrapper exports it as process-scoped env, so Corti model IDs never leak into a plain `claude` session.
+Model mapping lives in `~/.corti-bridge/models.env`, written by setup (`corti-bridge setup` or `./setup.sh`) from Corti's catalog. The wrapper exports it as process-scoped env, so Corti model IDs never leak into a plain `claude` session.
 
 &nbsp;
 
@@ -82,16 +103,19 @@ corti-bridge/
 ├── gateway.mjs         # The server: routing, phases, upstream client, logging
 ├── translate.mjs       # All wire-format logic: request/response/SSE translation, errors
 ├── bin/corti-bridge    # Wrapper: starts the proxy, launches claude
-├── setup.sh            # Installer
+├── setup.sh            # Clone installer (not in the npm package)
 ├── lib/                # Shell + JS helpers sourced by setup.sh and the wrapper
-└── test/               # smoke, translate, retry, dispatch, models — each a self-contained suite
+├── test/               # smoke, translate, retry, dispatch, update, models — each a self-contained suite
+├── package.json        # npm metadata only: no dependencies, no scripts
+└── release.config.mjs  # semantic-release config (CI publishes on merge to main)
 ```
 
 After install, the runtime layout is:
 
 ```
-~/.corti-bridge/             # Proxy state (models.env, profile.env, gateway.log)
-~/.local/bin/corti-bridge    # The wrapper
+~/.corti-bridge/             # Proxy state (models.env, profile.env, gateway.log), shared by both installs
+~/.local/bin/corti-bridge    # The wrapper (clone install)
+$(npm prefix -g)/bin/corti-bridge  # The wrapper (npm install), linked to the package
 ```
 
 &nbsp;
@@ -116,9 +140,13 @@ Read directly from the shell — no local secrets file.
 ## Upgrading
 
 ```bash
-corti-bridge update      # pull + re-deploy the wrapper if it changed; refuses if anything needs a hand
-./setup.sh --fresh       # additionally: re-detect models when Corti's catalog changed (interactive)
+npm i -g @corti/bridge@latest   # npm install
+corti-bridge setup --fresh      # npm: re-detect models when Corti's catalog changed
+corti-bridge update             # clone: pull + re-deploy the wrapper if it changed; refuses if anything needs a hand
+./setup.sh --fresh              # clone: re-detect models when Corti's catalog changed (interactive)
 ```
+
+Either way, the next `corti-bridge` launch restarts a gateway still running the old code.
 
 `./setup.sh --uninstall` removes the wrapper and the PATH block it added. It leaves `~/.corti-bridge` alone (your model mapping and profile choice) and prints the path so you can delete it yourself.
 

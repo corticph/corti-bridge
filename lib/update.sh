@@ -61,6 +61,8 @@ update_redeploy() {
 
 # Main. $@: --dry-run. Exit codes: 0 updated/current, 1 refusal or failure.
 update_run() {
+    # An npm install has no clone to pull and no setup.sh to re-run; the wrapper answers it.
+    if [ "${INSTALL_MODE:-clone}" = package ]; then return 1; fi
     _update_bin_dir="${CORTI_PROXY_BIN_DIR:-${CC_PROXY_BIN_DIR:-$HOME/.local/bin}}"
     _update_setup_out="$(mktemp "${TMPDIR:-/tmp}/corti-update.XXXXXX")"
     _update_dry=0

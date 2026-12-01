@@ -308,7 +308,7 @@ check "pick: uw opt-out survives the picker" \
 rm -rf "$_pickle_dir"
 unset PICK_CATALOG_JSON _pickle_dir
 
-# --- models_configure: a pinned fable keeps its exported window across --fresh ---
+# --- models_configure: --fresh starts from scratch, a pinned fable included ---
 _pindir="$(mktemp -d)"
 cat >"$_pindir/models.env" <<'PINENV'
 ANTHROPIC_DEFAULT_FABLE_MODEL="corti-s1-mega"
@@ -319,17 +319,40 @@ CLAUDE_CODE_MAX_CONTEXT_TOKENS="1048576"
 PINENV
 models_fetch_catalog() { printf '{"data":[{"id":"corti-s1","max_input_tokens":262144}]}'; }
 models_fingerprint() { :; }
-( CORTI_PROXY_CONFIG_DIR="$_pindir" CORTI_BEARER=dummy CORTI_BASE_URL=https://example.invalid \
+( umask 022; CORTI_PROXY_CONFIG_DIR="$_pindir" CORTI_BEARER=dummy CORTI_BASE_URL=https://example.invalid \
   models_configure "$_pindir" 1 0 ) >/dev/null 2>&1
-check "pin: pin id survives the refresh" \
-  "$(models_env_get "$_pindir/models.env" ANTHROPIC_DEFAULT_FABLE_MODEL)" "corti-s1-mega"
-check "pin: pin flag still set" \
-  "$(models_env_get "$_pindir/models.env" ANTHROPIC_DEFAULT_FABLE_MODEL_PIN)" "1"
-check "pin: exported window keeps the pin ceiling" \
-  "$(models_env_get "$_pindir/models.env" CLAUDE_CODE_MAX_CONTEXT_TOKENS)" "1048576"
-check "pin: auto-ranked tiers re-emit fresh" \
+check "write: models.env keeps the umask mode, not mktemp's 0600" "$(ls -l "$_pindir/models.env" | cut -c1-10)" "-rw-r--r--"
+check "fresh: a pinned fable is not carried over" \
+  "$(models_env_get "$_pindir/models.env" ANTHROPIC_DEFAULT_FABLE_MODEL)" ""
+check "fresh: no pin flag survives" \
+  "$(grep -c '_PIN=' "$_pindir/models.env" || :)" "0"
+check "fresh: the window comes from the catalog alone" \
+  "$(models_env_get "$_pindir/models.env" CLAUDE_CODE_MAX_CONTEXT_TOKENS)" "262144"
+check "fresh: auto-ranked tiers re-emit fresh" \
   "$(models_env_get "$_pindir/models.env" ANTHROPIC_DEFAULT_OPUS_MODEL)" "corti-s1"
 rm -rf "$_pindir"
+
+# --- models_configure: a failed write is a failure, never a half-written models.env ---
+_wfdir="$(mktemp -d)"
+printf 'OLD="1"\n' >"$_wfdir/models.env"
+_wf_out="$(
+  mktemp() { return 1; }
+  _wf_rc=0
+  CORTI_BEARER=dummy CORTI_BASE_URL=https://example.invalid models_configure "$_wfdir" 1 0 >/dev/null 2>&1 || _wf_rc=$?
+  printf '%s:%s' "$_wf_rc" "${CC_MODELS_FAIL:-}"
+)"
+check "write: failed write reports models_write_failed" "$_wf_out" "1:models_write_failed"
+check "write: failed write keeps the old file" "$(models_env_get "$_wfdir/models.env" OLD)" "1"
+check "write: failed write leaves no temp file" "$(ls "$_wfdir" | grep -c 'models.env.' || :)" "0"
+rm -f "$_wfdir/models.env"
+mkdir "$_wfdir/models.env"
+_wf_out="$(
+  _wf_rc=0
+  CORTI_BEARER=dummy CORTI_BASE_URL=https://example.invalid models_configure "$_wfdir" 1 0 >/dev/null 2>&1 || _wf_rc=$?
+  printf '%s:%s' "$_wf_rc" "${CC_MODELS_FAIL:-}"
+)"
+check "write: a directory named models.env is a failure" "$_wf_out" "1:models_write_failed"
+rm -rf "$_wfdir"
 
 # --- load_models_env: the wrapper exports CORTI_EXPERIMENTAL without aborting ---
 # The wrapper runs set -eu: a failing last command in load_models_env aborts every launch and
@@ -383,6 +406,312 @@ _wle_uw="$(CORTI_DIR="$_wle_dir" CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORC
 ' sh "$_wle_fn" 2>/dev/null)"
 check "wle: unknown-window skip exported verbatim" "$_wle_uw" "1"
 rm -rf "$_wle_dir"
+
+# --- Packaged mode: npm pack -> scratch-prefix global install -> the corti-cli contract ---
+# Exercises the wrapper through npm's relative bin symlink, never the real prefix or HOME.
+if ! command -v npm >/dev/null 2>&1; then
+  printf 'skip packaged mode (npm not installed)\n'
+else
+  _pk="$SCRATCH/pkg"
+  _pk_name="$(sed -n 's/^  "name": "\(.*\)",$/\1/p' "$REPO/package.json")"
+  mkdir -p "$_pk/tgz" "$_pk/home" "$_pk/bin" "$_pk/stubs"
+  _pk_npm() { HOME="$_pk/home" npm_config_cache="$_pk/npm-cache" npm "$@" --no-audit --no-fund --loglevel=error; }
+  # Pack a copy stamped with a sentinel version, so --version is checked against a real stamp.
+  mkdir -p "$_pk/src"
+  tar -cf - --exclude=.git --exclude=.context --exclude=test -C "$REPO" . | tar -xf - -C "$_pk/src"
+  (cd "$_pk/src" && _pk_npm version 9.9.9-smoke --no-git-tag-version >/dev/null 2>&1) || :
+  _pk_tgz="$(cd "$_pk/src" && _pk_npm pack --pack-destination "$_pk/tgz" 2>/dev/null | tail -1)"
+  _pk_list="$(tar -tzf "$_pk/tgz/$_pk_tgz" 2>/dev/null || true)"
+  _pk_has() { case "$_pk_list" in *"package/$1"*) echo yes ;; *) echo no ;; esac; }
+  check "pkg: tarball ships the gateway" "$(_pk_has gateway.mjs)" "yes"
+  check "pkg: tarball ships the configure lib" "$(_pk_has lib/configure.sh)" "yes"
+  check "pkg: tarball ships the prompt files" "$(_pk_has lib/advisor-prompt.txt)" "yes"
+  check "pkg: tarball leaves out tests" "$(_pk_has test/)" "no"
+  check "pkg: tarball leaves out setup.sh" "$(_pk_has setup.sh)" "no"
+  _pk_npm install -g --prefix "$_pk/prefix" "$_pk/tgz/$_pk_tgz" >/dev/null 2>&1 || :
+  B="$_pk/prefix/bin/corti-bridge"
+  [ -L "$B" ] && [ -x "$B" ] && _pk_link=yes || _pk_link=no
+  check "pkg: npm links an executable bin" "$_pk_link" "yes"
+
+  # A fixed, credential-free environment: nothing may leak in from the developer's shell.
+  _pk_env() {
+    env -u CORTI_BEARER -u CORTI_BASE_URL -u CORTI_PROXY_DIR -u CC_PROXY_DIR \
+      HOME="$_pk/home" SHELL=/bin/zsh CORTI_PROXY_CONFIG_DIR="$_pk/home/.corti-bridge" \
+      CORTI_PROXY_BIN_DIR="$_pk/bin" CORTI_PORT=45933 CORTI_NO_UPDATE_CHECK=1 NO_COLOR=1 "$@"
+  }
+  _pk_field() { node -e 'const o=JSON.parse(require("fs").readFileSync(0,"utf8"));process.stdout.write(JSON.stringify(o[process.argv[1]]))' "$1"; }
+
+  _pk_v="$(_pk_env "$B" --version 2>/dev/null || true)"
+  check "pkg: --version prints the stamped version" "$_pk_v" "9.9.9-smoke"
+  # The gateway's PATH pin means the advisor child runs the package's bin/ by bare name.
+  _pk_root="$(cd "$_pk/prefix/lib/node_modules/$_pk_name" && pwd -P)"
+  check "pkg: bare name from the package bin/ resolves" \
+    "$(_pk_env PATH="$_pk_root/bin:/usr/bin:/bin" corti-bridge --version 2>/dev/null)" "$_pk_v"
+  check "pkg: --help lists setup" "$(_pk_env "$B" --help 2>/dev/null | grep -c '^       corti-bridge setup')" "1"
+  _pk_up="$(_pk_env "$B" update 2>&1)" && _pk_uprc=0 || _pk_uprc=$?
+  check "pkg: update exits 0" "$_pk_uprc" "0"
+  case "$_pk_up" in *"npm i -g $_pk_name@latest"*) _pk_upok=yes ;; *) _pk_upok=no ;; esac
+  check "pkg: update names the npm command" "$_pk_upok" "yes"
+
+  _pk_doc="$(_pk_env "$B" doctor 2>/dev/null || true)"
+  check "pkg: doctor ok on wrapper" "$(printf '%s\n' "$_pk_doc" | grep -c '^\[OK\] *wrapper *npm package')" "1"
+  check "pkg: doctor no wrapper/proxy-dir FAIL" "$(printf '%s\n' "$_pk_doc" | grep -Ec '^\[FAIL\] *(wrapper|proxy-dir)')" "0"
+  check "pkg: doctor no rc-block WARN" "$(printf '%s\n' "$_pk_doc" | grep -c '^\[WARN\] *rc-block')" "0"
+
+  # setup --json, no creds: one object, creds_missing, nothing written anywhere.
+  _pk_out="$(_pk_env "$B" setup --json </dev/null 2>/dev/null)" && _pk_rc=0 || _pk_rc=$?
+  check "pkg: setup no-creds exits 1" "$_pk_rc" "1"
+  check "pkg: setup no-creds reason" "$(printf '%s' "$_pk_out" | _pk_field reason)" '"creds_missing"'
+  check "pkg: setup no-creds names both vars" "$(printf '%s' "$_pk_out" | _pk_field missing)" '["CORTI_BEARER","CORTI_BASE_URL"]'
+  check "pkg: setup stdout is one line" "$(printf '%s\n' "$_pk_out" | grep -c .)" "1"
+  [ -e "$_pk/home/.corti-bridge" ] && _pk_sd=yes || _pk_sd=no
+  check "pkg: setup no-creds writes no state" "$_pk_sd" "no"
+
+  _pk_out="$(_pk_env CORTI_BEARER=x CORTI_BASE_URL=http://example.com "$B" setup --json </dev/null 2>/dev/null)" || :
+  check "pkg: setup bad base url reason" "$(printf '%s' "$_pk_out" | _pk_field reason)" '"base_url_invalid"'
+
+  # Stub curl and claude: the catalog fetch answers per STUB_CURL, so every outcome is offline.
+  cat >"$_pk/stubs/curl" <<'EOF'
+#!/bin/sh
+_out=''
+_url=''
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) _out="$2"; shift ;;
+    -w | -H | -d | --max-time) shift ;;
+    http*) _url="$1" ;;
+  esac
+  shift
+done
+case "$_url" in */models*) ;; *) exit 0 ;; esac
+case "${STUB_CURL:-ok}" in
+  000) printf '000'; exit 7 ;;
+  slow) : >"$STUB_MARK"; sleep 3; printf '000'; exit 7 ;;
+  ok) printf '%s' "$STUB_CATALOG" >"$_out"; printf '200' ;;
+  *) printf '{}' >"$_out"; printf '%s' "$STUB_CURL" ;;
+esac
+EOF
+  printf '#!/bin/sh\necho "2.1.999 (Claude Code)"\n' >"$_pk/stubs/claude"
+  chmod +x "$_pk/stubs/curl" "$_pk/stubs/claude"
+  _pk_cat='{"data":[{"id":"corti-s1","max_input_tokens":1048576},{"id":"corti-s1-mini","max_input_tokens":262144},{"id":"corti-s1-mini-instant","max_input_tokens":262144}]}'
+  # $1 = STUB_CURL mode; any further args go to setup.
+  _pk_setup() {
+    _pk_mode="$1"
+    shift
+    _pk_env CORTI_BEARER=pk-secret-bearer CORTI_BASE_URL=https://ai.eu.corti.app/v1 \
+      PATH="$_pk/stubs:$PATH" STUB_CATALOG="$_pk_cat" STUB_CURL="$_pk_mode" "$B" setup --json "$@" </dev/null 2>"$_pk/err"
+  }
+
+  _pk_out="$(_pk_setup 000)" || :
+  check "pkg: setup unreachable reason" "$(printf '%s' "$_pk_out" | _pk_field reason)" '"models_unreachable"'
+  check "pkg: setup unreachable still writes the profile" "$(printf '%s' "$_pk_out" | _pk_field profile_written)" "true"
+  rm -rf "$_pk/home/.corti-bridge"
+  _pk_out="$(_pk_setup 401)" || :
+  check "pkg: setup rejected reason" "$(printf '%s' "$_pk_out" | _pk_field reason)" '"credentials_rejected"'
+  check "pkg: setup rejected status" "$(printf '%s' "$_pk_out" | _pk_field http_status)" "401"
+  rm -rf "$_pk/home/.corti-bridge"
+  _pk_out="$(_pk_setup ok)" && _pk_rc=0 || _pk_rc=$?
+  check "pkg: setup success exits 0" "$_pk_rc" "0"
+  check "pkg: setup success ok" "$(printf '%s' "$_pk_out" | _pk_field ok)" "true"
+  check "pkg: setup success wrote models" "$(printf '%s' "$_pk_out" | _pk_field models_written)" "true"
+  check "pkg: setup success profile dir" "$(printf '%s' "$_pk_out" | _pk_field profile_dir)" "\"$_pk/home/.claude\""
+  check "pkg: setup never prints the bearer" "$(grep -c pk-secret-bearer "$_pk/err" || :)" "0"
+  check "pkg: setup opus tier" "$(models_env_get "$_pk/home/.corti-bridge/models.env" ANTHROPIC_DEFAULT_OPUS_MODEL)" "corti-s1"
+
+  # Rerun: user choices survive, even with Corti unreachable this time.
+  printf 'ANTHROPIC_DEFAULT_OPUS_MODEL_PIN="1"\n' >>"$_pk/home/.corti-bridge/models.env"
+  cp "$_pk/home/.corti-bridge/models.env" "$_pk/models.before"
+  _pk_out="$(_pk_setup 000)" && _pk_rc=0 || _pk_rc=$?
+  check "pkg: setup rerun exits 0" "$_pk_rc" "0"
+  check "pkg: setup rerun keeps models" "$(printf '%s' "$_pk_out" | _pk_field models_written):$(printf '%s' "$_pk_out" | _pk_field models_present)" "false:true"
+  cmp -s "$_pk/models.before" "$_pk/home/.corti-bridge/models.env" && _pk_same=yes || _pk_same=no
+  check "pkg: setup rerun leaves models.env byte-identical" "$_pk_same" "yes"
+
+  _pk_rcs=0
+  for _pk_rcf in .zshrc .bashrc .bash_profile .profile .config/fish/conf.d/corti-bridge.fish; do
+    [ -e "$_pk/home/$_pk_rcf" ] && _pk_rcs=$((_pk_rcs + 1))
+  done
+  check "pkg: no shell rc file written" "$_pk_rcs" "0"
+
+  # Configured state with creds set: only real problems may fail, never the install mode.
+  _pk_doc="$(_pk_env CORTI_BEARER=x CORTI_BASE_URL=https://ai.eu.corti.app/v1 PATH="$_pk/stubs:$PATH" "$B" doctor 2>/dev/null)" && _pk_rc=0 || _pk_rc=$?
+  [ "$_pk_rc" != 2 ] && _pk_d2=yes || _pk_d2="no ($(printf '%s\n' "$_pk_doc" | grep '^\[FAIL\]' | head -3))"
+  check "pkg: doctor on a configured npm install never exits 2" "$_pk_d2" "yes"
+  # Healthy state must never be pointed at --reset, which clears pins.
+  check "pkg: doctor verifies with --deep, not a pin-clearing reset" \
+    "$(printf '%s\n' "$_pk_doc" | grep -c 'run corti-bridge doctor --deep to verify'):$(printf '%s\n' "$_pk_doc" | grep -c 'models --reset' || :)" "1:0"
+
+  # A models.env a launch can't load is never reported ready, and setup leaves it for the user.
+  cp "$_pk/home/.corti-bridge/models.env" "$_pk/models.good"
+  { cat "$_pk/models.good"; printf 'CORTI_FOR'; } >"$_pk/home/.corti-bridge/models.env"
+  cp "$_pk/home/.corti-bridge/models.env" "$_pk/models.cut"
+  _pk_out="$(_pk_setup 000)" && _pk_rc=0 || _pk_rc=$?
+  check "pkg: setup truncated models.env exits 1" "$_pk_rc" "1"
+  check "pkg: setup truncated models.env reason" "$(printf '%s' "$_pk_out" | _pk_field reason)" '"models_incomplete"'
+  cmp -s "$_pk/models.cut" "$_pk/home/.corti-bridge/models.env" && _pk_same=yes || _pk_same=no
+  check "pkg: setup leaves a truncated models.env untouched" "$_pk_same" "yes"
+  : >"$_pk/home/.corti-bridge/models.env"
+  _pk_out="$(_pk_setup 000)" || :
+  check "pkg: setup empty models.env reason" "$(printf '%s' "$_pk_out" | _pk_field reason)" '"models_incomplete"'
+  sed 's/"//g' "$_pk/models.good" >"$_pk/home/.corti-bridge/models.env"
+  _pk_out="$(_pk_setup 000)" || :
+  check "pkg: setup accepts hand-edited unquoted values" "$(printf '%s' "$_pk_out" | _pk_field ok)" "true"
+  cp "$_pk/models.good" "$_pk/home/.corti-bridge/models.env"
+
+  # --fresh means what ./setup.sh --fresh means: re-detect from scratch (a broken file included,
+  # no pin kept) and re-ask the profile, which --json answers with ~/.claude.
+  { cat "$_pk/models.good"; printf 'CORTI_FOR'; } >"$_pk/home/.corti-bridge/models.env"
+  _pk_out="$(_pk_setup ok --fresh)" || :
+  check "pkg: setup --fresh repairs a truncated models.env" \
+    "$(printf '%s' "$_pk_out" | _pk_field ok):$(printf '%s' "$_pk_out" | _pk_field models_written)" "true:true"
+  { cat "$_pk/models.good"
+    printf 'ANTHROPIC_DEFAULT_FABLE_MODEL="corti-s1-pinned"\nANTHROPIC_DEFAULT_FABLE_MODEL_PIN="1"\n'; } \
+    >"$_pk/home/.corti-bridge/models.env"
+  printf 'CLAUDE_CONFIG_DIR="%s"\n' "$_pk/custom-profile" >"$_pk/home/.corti-bridge/profile.env"
+  _pk_out="$(_pk_setup ok --fresh)" || :
+  _pk_mf="$_pk/home/.corti-bridge/models.env"
+  check "pkg: setup --fresh drops a pinned fable" \
+    "$(models_env_get "$_pk_mf" ANTHROPIC_DEFAULT_FABLE_MODEL):$(models_env_get "$_pk_mf" ANTHROPIC_DEFAULT_FABLE_MODEL_PIN)" ":"
+  check "pkg: setup --fresh drops every pin" "$(grep -c '_PIN=' "$_pk_mf" || :)" "0"
+  check "pkg: setup --fresh --json resets the profile like ./setup.sh --fresh --yes" \
+    "$(models_env_get "$_pk/home/.corti-bridge/profile.env" CLAUDE_CONFIG_DIR)" "$_pk/home/.claude"
+  cp "$_pk/models.good" "$_pk_mf"
+
+  # A kept profile.env a launch can't load is never reported ready either.
+  cp "$_pk/home/.corti-bridge/profile.env" "$_pk/profile.keep"
+  printf 'CORTI_FOR' >>"$_pk/home/.corti-bridge/profile.env"
+  _pk_out="$(_pk_setup 000)" || :
+  check "pkg: setup truncated profile.env reason" "$(printf '%s' "$_pk_out" | _pk_field reason)" '"profile_incomplete"'
+  cp "$_pk/profile.keep" "$_pk/home/.corti-bridge/profile.env"
+
+  # npm with prefix ~/.local puts its own bin symlink where a clone wrapper would be.
+  ln -s "$B" "$_pk/bin/corti-bridge"
+  check "pkg: npm's own bin symlink is not a clone install (doctor)" \
+    "$(_pk_env "$B" doctor 2>/dev/null | grep -c 'clone install is also present' || :)" "0"
+  _pk_setup 000 >/dev/null || :
+  check "pkg: npm's own bin symlink is not a clone install (setup)" \
+    "$(grep -c 'clone install is also present' "$_pk/err" || :)" "0"
+  rm -f "$_pk/bin/corti-bridge"
+
+  # A profile.env that can't be written is a failure, not profile_written:true.
+  mv "$_pk/home/.corti-bridge/profile.env" "$_pk/profile.good"
+  mkdir "$_pk/home/.corti-bridge/profile.env"
+  _pk_out="$(_pk_setup 000)" && _pk_rc=0 || _pk_rc=$?
+  check "pkg: setup unwritable profile.env exits 1" "$_pk_rc" "1"
+  check "pkg: setup unwritable profile.env reason" "$(printf '%s' "$_pk_out" | _pk_field reason):$(printf '%s' "$_pk_out" | _pk_field profile_written)" '"profile_write_failed":false'
+  rmdir "$_pk/home/.corti-bridge/profile.env"
+  mv "$_pk/profile.good" "$_pk/home/.corti-bridge/profile.env"
+
+  # A caller's timeout kill (SIGTERM) mid-fetch must never read as success: one object, ok:false.
+  rm -rf "$_pk/home/.corti-bridge"
+  # A plain command, not _pk_env: a backgrounded function runs in a subshell, and $! would be that.
+  env -u CORTI_PROXY_DIR -u CC_PROXY_DIR HOME="$_pk/home" CORTI_PROXY_CONFIG_DIR="$_pk/home/.corti-bridge" \
+    CORTI_PROXY_BIN_DIR="$_pk/bin" CORTI_PORT=45933 CORTI_NO_UPDATE_CHECK=1 NO_COLOR=1 \
+    CORTI_BEARER=x CORTI_BASE_URL=https://ai.eu.corti.app/v1 PATH="$_pk/stubs:$PATH" \
+    STUB_CURL=slow STUB_MARK="$_pk/fetching" "$B" setup --json </dev/null >"$_pk/sig.out" 2>/dev/null &
+  _pk_sig_pid=$!
+  _pk_wait=0
+  while [ ! -f "$_pk/fetching" ] && [ "$_pk_wait" -lt 50 ]; do sleep 0.2; _pk_wait=$((_pk_wait + 1)); done
+  kill -TERM "$_pk_sig_pid" 2>/dev/null || :
+  wait "$_pk_sig_pid" && _pk_rc=0 || _pk_rc=$?
+  check "pkg: setup killed by SIGTERM exits 143" "$_pk_rc" "143"
+  check "pkg: setup killed prints one object" "$(grep -c . "$_pk/sig.out")" "1"
+  check "pkg: setup killed is not ok" "$(_pk_field ok <"$_pk/sig.out")" "false"
+  check "pkg: setup killed reason" "$(_pk_field reason <"$_pk/sig.out")" '"interrupted"'
+
+  _pk_env "$B" --stop >/dev/null 2>&1 && _pk_rc=0 || _pk_rc=$?
+  check "pkg: --stop with no gateway exits 0" "$_pk_rc" "0"
+fi
+
+# --- npm update check: which registry versions count as newer ---
+_un_newer() {
+  ( pkg_field() { :; }
+    . "$REPO/lib/update-npm.sh"
+    update_npm_newer "$1" "$2" ) && echo yes || echo no
+}
+check "npm-newer: patch" "$(_un_newer 1.2.4 1.2.3)" "yes"
+check "npm-newer: numeric, not lexical" "$(_un_newer 1.10.0 1.9.0)" "yes"
+check "npm-newer: shorter version" "$(_un_newer 1.2 1.1.9)" "yes"
+check "npm-newer: equal" "$(_un_newer 1.2.3 1.2.3)" "no"
+check "npm-newer: older" "$(_un_newer 1.2.3 1.3.0)" "no"
+check "npm-newer: the dev placeholder is never nagged" "$(_un_newer 2.0.0 0.0.0-development)" "no"
+check "npm-newer: a prerelease never prompts" "$(_un_newer 1.3.0-rc.1 1.2.0)" "no"
+check "npm-newer: empty cache" "$(_un_newer '' 1.2.0)" "no"
+
+# --- release.config.mjs: the Slack notice (ported from corti-cli's release-config tests) ---
+# Prints one "ok"/"FAIL" line per case; node reads the program on stdin.
+_rc_out="$(REPO="$REPO" node --input-type=module - <<'RCJS' 2>&1
+const url = new URL(`file://${process.env.REPO}/release.config.mjs`);
+const R = "https://github.com/corticph/corti-bridge";
+const link = (n) => `(<${R}/pull/${n}|#${n}>)`;
+const results = [];
+const eq = (name, got, want) => results.push(`${JSON.stringify(got) === JSON.stringify(want) ? "ok  " : "FAIL"} release: ${name}${JSON.stringify(got) === JSON.stringify(want) ? "" : ` (got ${JSON.stringify(got)})`}`);
+delete process.env.SLACK_WEBHOOK;
+const off = await import(`${url}?off`);
+eq("no webhook leaves the Slack plugin out", off.default.plugins.some((p) => Array.isArray(p) && p[0] === "semantic-release-slack-bot"), false);
+process.env.SLACK_WEBHOOK = "https://hooks.example.invalid/x";
+const on = await import(`${url}?on`);
+const slack = on.default.plugins.find((p) => Array.isArray(p) && p[0] === "semantic-release-slack-bot");
+eq("a webhook adds exactly one Slack plugin", on.default.plugins.filter((p) => Array.isArray(p) && p[0] === "semantic-release-slack-bot").length, 1);
+eq("the plugin reads SLACK_WEBHOOK and names the package", [slack?.[1].slackWebhookEnVar, slack?.[1].packageName], ["SLACK_WEBHOOK", "@corti/bridge"]);
+eq("lines: breaking, feat, fix, revert, with PR links", on.releaseLines([
+  { subject: "revert: undo the flag rename (#5)" },
+  { subject: "fix(wrapper): first fix (#4)" },
+  { subject: "feat: first feat (#3)" },
+  { subject: "feat(setup)!: drop the old flag (#1)" },
+  { subject: "chore(deps): bump things (#9)" },
+]), [
+  `• breaking · feat(setup) — drop the old flag ${link(1)}`,
+  `• feat: first feat ${link(3)}`,
+  `• fix(wrapper): first fix ${link(4)}`,
+  `• revert: undo the flag rename ${link(5)}`,
+]);
+const msg = on.slackSuccessMessage({}, { nextRelease: { version: "1.2.3", type: "patch" }, commits: [{ subject: "fix: a thing (#7)" }] });
+eq("headline names the bridge package", msg.blocks[0].text.text, `Released <${R}/releases/tag/v1.2.3|*v1.2.3*> of \`@corti/bridge\`\n• fix: a thing ${link(7)}`);
+console.log(results.join("\n"));
+RCJS
+)" || :
+printf '%s\n' "$_rc_out"
+FAILED=$((FAILED + $(printf '%s\n' "$_rc_out" | grep -c '^FAIL' || :)))
+[ -n "$(printf '%s\n' "$_rc_out" | grep '^ok')" ] || fail "release: the config tests did not run"
+
+# --- Clone mode without setup.sh: the wrapper finds its own tree ---
+check "clone: bin/corti-bridge --version" "$(env -u CORTI_PROXY_DIR -u CC_PROXY_DIR sh "$REPO/bin/corti-bridge" --version 2>/dev/null)" \
+  "$(sed -n 's/^  "version": "\(.*\)",$/\1/p' "$REPO/package.json")"
+_cl_tmp="$(mktemp -d)"
+sed 's/"version": "[^"]*"/"version": "9.9.9"/' "$REPO/package.json" >"$_cl_tmp/package.json"
+touch "$_cl_tmp/gateway.mjs"
+check "clone: CORTI_PROXY_DIR beats self-resolution" "$(CORTI_PROXY_DIR="$_cl_tmp" sh "$REPO/bin/corti-bridge" --version 2>/dev/null)" "9.9.9"
+rm -rf "$_cl_tmp"
+
+# --- Install mode: only a tree without setup.sh is the npm package ---
+# A worktree (.git is a file) and a source tarball (no .git) must not get npm advice from update.
+_im="$(mktemp -d)"
+tar -cf - --exclude=.git --exclude=.context --exclude=test -C "$REPO" . | tar -xf - -C "$_im"
+_im_mode() {
+  env -u CORTI_BEARER -u CORTI_BASE_URL HOME="$_im/home" CORTI_PROXY_CONFIG_DIR="$_im/home/.cb" \
+    CORTI_PROXY_DIR="$_im" sh "$_im/bin/corti-bridge" setup --json </dev/null 2>/dev/null |
+    sed -n 's/.*"install_mode":"\([a-z]*\)".*/\1/p'
+}
+_im_update_rc() {
+  env HOME="$_im/home" CORTI_PROXY_DIR="$_im" CORTI_NO_UPDATE_CHECK=1 sh "$_im/bin/corti-bridge" update >/dev/null 2>&1 && echo 0 || echo $?
+}
+check "mode: source tarball is unknown" "$(_im_mode)" "unknown"
+check "mode: source tarball update refuses" "$(_im_update_rc)" "1"
+printf 'gitdir: /nonexistent/worktrees/x\n' >"$_im/.git"
+check "mode: worktree is unknown" "$(_im_mode)" "unknown"
+check "mode: worktree update refuses" "$(_im_update_rc)" "1"
+rm -f "$_im/.git" "$_im/setup.sh"
+check "mode: tree without setup.sh is the package" "$(_im_mode)" "package"
+check "mode: package update prints npm advice" "$(_im_update_rc)" "0"
+# A broken install still answers --json with one object; profile.sh is any lib but the emitter's own.
+rm -f "$_im/lib/profile.sh"
+_im_out="$(env HOME="$_im/home" CORTI_PROXY_DIR="$_im" sh "$_im/bin/corti-bridge" setup --json </dev/null 2>/dev/null)" && _im_rc=0 || _im_rc=$?
+check "broken: setup exits 1" "$_im_rc" "1"
+check "broken: setup prints one install_broken object" \
+  "$(printf '%s\n' "$_im_out" | node -e 'const o=JSON.parse(require("fs").readFileSync(0,"utf8"));process.stdout.write(o.ok+":"+o.reason+":"+o.install_mode)')" \
+  "false:install_broken:package"
+rm -rf "$_im"
 
 printf '\n'
 if [ "$FAILED" -eq 0 ]; then
