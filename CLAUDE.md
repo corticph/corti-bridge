@@ -97,7 +97,7 @@ One gateway process serves both modes simultaneously, chosen per request by URL 
 - **Parallel tool calls round-trip by stream index**; tool_use/tool_result pairing is repaired for re-wound histories; thinking history forwards as `reasoning` on assistant messages by default (`CORTI_FORWARD_THINKING=0` strips; signatures are synthetic — `REASONING_SIGNATURE`).
 - Runtime state lives in `~/.corti-bridge/` (`models.env`, `profile.env`, pid files, `gateway.log`); the repo itself stays stateless.
 - **The wrapper locates its own code**: `PROXY_DIR` is `CORTI_PROXY_DIR`, else the path `setup.sh` baked in, else the wrapper's own physical location (a hand-rolled symlink walk; npm's bin is a relative symlink). Keep the baked `PROXY_DIR="${CORTI_PROXY_DIR:-/path/to/corti-bridge}"` line byte-identical — `setup.sh`'s sed and the doctor/update regexes match it. `INSTALL_MODE`: a `.git` directory → `clone`; a `setup.sh` without one → `unknown` (worktree, source tarball; behaves as before npm); otherwise `package`. An npm install's gateway gets its own `bin/` first on PATH so the advisor child runs the same install.
-- **Releases**: semantic-release on merge to `main` (squash PR title = version bump), gated by the `RELEASE_ENABLED` repo variable; prerelease tags publish with `NPM_TOKEN`; both publishing jobs run in the `npm-publish` environment.
+- **Releases**: semantic-release publishes stable versions on merge to `main` (squash PR title = version bump) and alphas on push to the `alpha` branch, both through npm trusted publishing with no npm token, gated by the `RELEASE_ENABLED` repo variable and run in the `npm-publish` environment. Manual `v*` tags are blocked.
 
 ## Standing decisions and recurring gotchas
 

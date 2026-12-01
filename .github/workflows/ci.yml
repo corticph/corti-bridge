@@ -1,16 +1,16 @@
 name: ci
 
-# PRs (forks included) get the tests; main and v* tags also need them ahead of release and publish.
+# PRs (forks included) get the tests; main and alpha also need them ahead of a release.
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, alpha]
     tags: ["v*"]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  # never cancel release (main) or tag runs
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
+  # never cancel release (main, alpha) or tag runs
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/alpha' && !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   # test/models.sh is not run: it is git-ignored along with the captured fixtures it reads.
@@ -43,16 +43,15 @@ jobs:
       - run: sh test/update.sh
       - run: sh test/dispatch.sh
 
-  # Its tag is pushed with GITHUB_TOKEN, which can't retrigger this workflow — so the
-  # prerelease job below never double-publishes a stable release.
-  # Off until the repo variable RELEASE_ENABLED is "true": trusted publishing can only be set up
-  # once the package exists, so a merge before that would fail to publish.
+  # Stable releases from main, alphas from the alpha branch, both through trusted publishing with no
+  # npm token: semantic-release does its own OIDC exchange (npm's native one failed for corti-cli).
+  # Off until the repo variable RELEASE_ENABLED is "true": trusted publishing needs the package to exist.
   release:
     name: Release (semantic-release)
     needs: [test]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.RELEASE_ENABLED == 'true'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/alpha') && vars.RELEASE_ENABLED == 'true'
     runs-on: ubuntu-latest
-    # Holds the publish credentials; restrict it in repo settings so only main and v* tags can use them.
+    # Restricted in repo settings to the main and alpha branches.
     environment: npm-publish
     permissions:
       contents: write
@@ -82,68 +81,15 @@ jobs:
           # Empty until the bot exists; release.config.mjs then leaves the Slack plugin out.
           SLACK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK }}
 
-  # Prereleases only — a suffixed tag (v1.2.0-rc.1) publishes under the suffix dist-tag, never latest.
-  publish:
-    name: Publish prerelease to npm
-    needs: [test]
-    if: startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-') && vars.RELEASE_ENABLED == 'true'
-    runs-on: ubuntu-latest
-    environment: npm-publish
-    permissions:
-      contents: read
-      id-token: write
-
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-
-      - name: Extract version from tag
-        id: version
-        run: |
-          TAG="${GITHUB_REF_NAME}"
-          VERSION="${TAG#v}"
-          # Build metadata (v1.2.3+x) would publish a stable version, and npm refuses a dist-tag that
-          # parses as a semver range (v1.2.3-1), so only letter-led prerelease words get through.
-          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+-[A-Za-z][0-9A-Za-z-]*(\.[0-9A-Za-z-]+)*$'; then
-            echo "::error::Prerelease tags look like v1.2.3-rc.1 (a letter-led prerelease word, no build metadata)."
-            exit 1
-          fi
-          PRERELEASE="${VERSION#*-}"
-          SUFFIX="${PRERELEASE%%.*}"
-          # latest would replace the stable release; x and X are themselves semver ranges.
-          case "$SUFFIX" in
-            latest | x | X)
-              echo "::error::The prerelease word becomes the dist-tag, and must not be latest, x or X."
-              exit 1
-              ;;
-          esac
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "suffix=$SUFFIX" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: "22"
-          registry-url: "https://registry.npmjs.org" # writes an .npmrc that reads NODE_AUTH_TOKEN
-
-      - name: Set version
-        run: npm version "$VERSION" --no-git-tag-version
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-
-      # npm's native trusted publishing stopped exchanging the OIDC token here; the
-      # stable path is unaffected because semantic-release does that exchange itself
-      - name: Publish prerelease
-        run: npx -y npm@11 publish --access public --tag "$SUFFIX"
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          SUFFIX: ${{ steps.version.outputs.suffix }}
-
-  block-stable-tag:
-    name: Block manual stable tag
-    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+  # semantic-release pushes its tags with GITHUB_TOKEN, which never triggers a workflow, so a v* tag
+  # push that reaches this job was made by hand.
+  block-manual-tag:
+    name: Block manual release tag
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions: {}
     steps:
       - run: |
-          echo "::error::Stable releases are cut by semantic-release on merge to main, not by manual tags."
+          echo "::error::Releases are cut by semantic-release: merge to main for stable, push to alpha for an alpha."
           echo "Delete this tag:  git push origin :refs/tags/${GITHUB_REF_NAME}"
           exit 1

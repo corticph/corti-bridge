@@ -667,6 +667,8 @@ eq("lines: breaking, feat, fix, revert, with PR links", on.releaseLines([
   `• revert: undo the flag rename ${link(5)}`,
 ]);
 const msg = on.slackSuccessMessage({}, { nextRelease: { version: "1.2.3", type: "patch" }, commits: [{ subject: "fix: a thing (#7)" }] });
+eq("alpha is a prerelease branch beside main", on.default.branches, ["main", { name: "alpha", prerelease: true }]);
+eq("alphas are not announced in Slack", slack?.[1].branchesConfig, [{ pattern: "alpha", notifyOnSuccess: false }]);
 eq("headline names the bridge package", msg.blocks[0].text.text, `Released <${R}/releases/tag/v1.2.3|*v1.2.3*> of \`@corti/bridge\`\n• fix: a thing ${link(7)}`);
 console.log(results.join("\n"));
 RCJS
