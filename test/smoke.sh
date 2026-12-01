@@ -593,7 +593,7 @@ EOF
   check "pkg: setup --catalog keeps only the pins it still holds" \
     "$(_pk_tiers)$(grep '_PIN=' "$_pk_mf" | tr '\n' ' ')" \
     'corti-s1 corti-s1-mini-instant corti-s1-mini-instant ANTHROPIC_DEFAULT_SONNET_MODEL_PIN="1" '
-  check "pkg: setup --catalog says which pin it dropped" "$(grep -c 'opus pin corti-s1-mini is not in the catalog' "$_pk/err" || :)" "1"
+  check "pkg: setup --catalog says which pin it dropped" "$(grep -c 'opus pin corti-s1-mini is not a usable model in the catalog' "$_pk/err" || :)" "1"
   check "pkg: setup --catalog keeps a custom profile" \
     "$(printf '%s' "$_pk_out" | _pk_field profile_written):$(models_env_get "$_pk_pf" CLAUDE_CONFIG_DIR)" "false:$_pk/custom-profile"
   cp "$_pk_pf" "$_pk/profile.custom"
@@ -878,8 +878,10 @@ check "mode: worktree update refuses" "$(_im_update_rc)" "1"
 rm -f "$_im/.git" "$_im/setup.sh"
 check "mode: tree without setup.sh is the package" "$(_im_mode)" "package"
 check "mode: package update prints npm advice" "$(_im_update_rc)" "0"
-check "broken: doctor exits 2 without its lib" \
-  "$(mv "$_im/lib/doctor.sh" "$_im/doctor.sh.off"; env HOME="$_im/home" CORTI_PROXY_DIR="$_im" sh "$_im/bin/corti-bridge" doctor >/dev/null 2>&1 && echo 0 || echo $?; mv "$_im/doctor.sh.off" "$_im/lib/doctor.sh")" "2"
+for _im_lib in doctor models; do
+  check "broken: doctor exits 2 without lib/$_im_lib.sh" \
+    "$(mv "$_im/lib/$_im_lib.sh" "$_im/off.sh"; env HOME="$_im/home" CORTI_PROXY_DIR="$_im" sh "$_im/bin/corti-bridge" doctor >/dev/null 2>&1 && echo 0 || echo $?; mv "$_im/off.sh" "$_im/lib/$_im_lib.sh")" "2"
+done
 # A broken install still answers --json with one object; profile.sh is any lib but the emitter's own.
 rm -f "$_im/lib/profile.sh"
 _im_out="$(env HOME="$_im/home" CORTI_PROXY_DIR="$_im" sh "$_im/bin/corti-bridge" setup --json </dev/null 2>/dev/null)" && _im_rc=0 || _im_rc=$?

@@ -99,7 +99,9 @@ models_dedupe_fable() {
   _md_op="$(printf '%s\n' "$1" | sed -n 's/^ANTHROPIC_DEFAULT_OPUS_MODEL="\(.*\)"$/\1/p')"
   _md_fp_fb=''
   if [ "$_md_fb" = "$_md_op" ]; then
-    _md_fp_fb=same _md_fp_op=same
+    ui_detail "fable $_md_fb is the opus model - leaving the fable tier unset"
+    printf '%s\n' "$1" | grep -v '^ANTHROPIC_DEFAULT_FABLE_MODEL'
+    return 0
   elif [ "${2:-}" != id-only ]; then
     _md_fp_fb="$(models_fingerprint "$_md_fb")"
     _md_fp_op="$(models_fingerprint "$_md_op")"
@@ -163,11 +165,11 @@ models_catalog_pins() {
     _mc_id="$(models_env_get "$3" "$_mc_key" || true)"
     # --emit rejects an id the ranker can't use from this catalog, which is the membership test;
     # a comma would smuggle a second pick past it.
-    case "$_mc_id" in '' | *,*) continue ;; esac
-    if node "$1" --emit "$2" "$_mc_tier=$_mc_id" >/dev/null 2>&1; then
+    case "$_mc_id" in '') continue ;; esac
+    if case "$_mc_id" in *,*) false ;; esac && node "$1" --emit "$2" "$_mc_tier=$_mc_id" >/dev/null 2>&1; then
       _mc_out="${_mc_out:+$_mc_out,}$_mc_tier=$_mc_id"
     else
-      ui_detail "$_mc_tier pin $_mc_id is not in the catalog - re-ranked"
+      ui_detail "$_mc_tier pin $_mc_id is not a usable model in the catalog - re-ranked"
     fi
   done
   printf '%s' "$_mc_out"
