@@ -35,7 +35,7 @@ _mg_block_intact() {
     ' "$1"
 }
 
-# Remove our PATH block from every shell's rc files, skipping a shell whose block was edited.
+# Remove our PATH block from every shell's rc files, skipping a shell whose block isn't verbatim.
 _mg_remove_blocks() {
     for _mg_sh in zsh bash fish; do
         _mg_ok=1
@@ -45,7 +45,7 @@ _mg_remove_blocks() {
             pathrc_already_configured "$_mg_f" || continue
             _mg_has=1
             if ! _mg_block_intact "$_mg_f" "$1" "$_mg_sh"; then
-                ui_warn "the PATH block in $(ui_tilde "$_mg_f") was edited, so it was left alone"
+                ui_warn "the PATH block in $(ui_tilde "$_mg_f") doesn't match what setup.sh wrote, so it was left alone"
                 _mg_ok=0
             fi
         done
@@ -110,7 +110,7 @@ $(_d_installs_on_path)
 EOF
     if [ -z "$_mg_s" ]; then
         _mg_refuse "no other corti-bridge on PATH: install the npm package first" \
-            "npm i -g ${_mg_pkg}. If npm fails with EEXIST, its prefix is ~/.local: run ./setup.sh --uninstall in $_mg_clone first."
+            "npm i -g ${_mg_pkg}, and make sure npm's bin directory is on PATH. If npm fails with EEXIST, its prefix is ~/.local: run ./setup.sh --uninstall in $_mg_clone first."
         return 1
     fi
 

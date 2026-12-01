@@ -627,6 +627,7 @@ EOF
   _mg="$SCRATCH/mg"
   _mg_h="$_mg/home"
   _mg_c="$_mg_h/.local/bin/corti-bridge"
+  _mg_fish="$_mg_h/.config/fish/conf.d/corti-bridge.fish"
   mkdir -p "$_mg_h/.local/bin" "$_mg/dotfiles" "$_mg/other/bin"
   _mg_block() { (HOME="$_mg_h"; . "$REPO/lib/ui.sh"; . "$REPO/lib/pathrc.sh"; pathrc_block "$1" "$_mg_h/.local/bin"); }
   _mg_reset() {
@@ -637,6 +638,9 @@ EOF
     ln -sf "$_mg/dotfiles/zshrc" "$_mg_h/.zshrc"
     # An edited block: the user's own line inside it must survive.
     _mg_block bash | sed 's/^esac$/  export BAR=1\nesac/' >"$_mg_h/.bash_profile"
+    # fish's file is deleted whole, so it must hold nothing but the block.
+    mkdir -p "$_mg_h/.config/fish/conf.d"
+    printf '\n%s\n' "$(_mg_block fish)" >"$_mg_fish"
   }
   # $1 is PATH ("-" = the clone wrapper ahead of the npm bin); a VAR=x prefix on a function
   # call would outlive the call in dash.
@@ -681,9 +685,17 @@ EOF
   check "migrate: rc keeps the user's lines and mode" \
     "$(grep -c 'export FOO=1' "$_mg/dotfiles/zshrc"):$(ls -l "$_mg/dotfiles/zshrc" | cut -c1-10)" "1:-rw-------"
   check "migrate: an edited block is left alone" "$(cksum <"$_mg_h/.bash_profile")" "$_mg_bash_before"
+  check "migrate: the fish file is removed" "$([ -e "$_mg_fish" ] && echo kept || echo gone)" "gone"
   check "migrate: says the clone path" "$(grep -c "$_pk/src" "$_mg/out")" "1"
   _mg_run - "$B" && _pk_rc=0 || _pk_rc=$?
   check "migrate: a rerun has nothing to do" "$_pk_rc:$(grep -c 'nothing to migrate' "$_mg/out")" "0:1"
+
+  # A fish file with a line of the user's own is left alone.
+  _mg_reset
+  printf 'set -x BAZ 1\n' >>"$_mg_fish"
+  _mg_fish_before="$(cksum <"$_mg_fish")"
+  _mg_run - "$B" && _pk_rc=0 || _pk_rc=$?
+  check "migrate: a fish file holding more than the block is left alone" "$_pk_rc:$(cksum <"$_mg_fish" 2>/dev/null)" "0:$_mg_fish_before"
 
   # A clone wrapper in a bin dir only setup.sh was told about is not "nothing to migrate".
   sed "s#/path/to/corti-bridge#$_pk/src#" "$REPO/bin/corti-bridge" >"$_mg/other/bin/corti-bridge.new"
