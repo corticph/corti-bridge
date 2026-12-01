@@ -186,11 +186,16 @@ models_configure() {
   fi
 
   _md_rc=0
-  _MD_STATUS_FILE="$(mktemp "${TMPDIR:-/tmp}/corti-status.XXXXXX")"
-  _md_catalog="$(models_fetch_catalog "$_md_exp")" || _md_rc=$?
-  CC_MODELS_HTTP="$(cat "$_MD_STATUS_FILE" 2>/dev/null || true)"
-  rm -f "$_MD_STATUS_FILE"
-  unset _MD_STATUS_FILE
+  if [ -n "${CC_CATALOG:-}" ]; then
+    # A caller-supplied /models body (setup --catalog) stands in for the fetch.
+    _md_catalog="$CC_CATALOG"
+  else
+    _MD_STATUS_FILE="$(mktemp "${TMPDIR:-/tmp}/corti-status.XXXXXX")"
+    _md_catalog="$(models_fetch_catalog "$_md_exp")" || _md_rc=$?
+    CC_MODELS_HTTP="$(cat "$_MD_STATUS_FILE" 2>/dev/null || true)"
+    rm -f "$_MD_STATUS_FILE"
+    unset _MD_STATUS_FILE
+  fi
   case "$_md_rc" in
     0) ;;
     2) CC_MODELS_FAIL=models_unreachable; return 1 ;;
