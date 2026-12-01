@@ -697,6 +697,12 @@ EOF
   _mg_run - "$B" && _pk_rc=0 || _pk_rc=$?
   check "migrate: a fish file holding more than the block is left alone" "$_pk_rc:$(cksum <"$_mg_fish" 2>/dev/null)" "0:$_mg_fish_before"
 
+  # The pre-rename fish file is checked the same way before it is deleted.
+  _mg_reset
+  printf 'set -x BAZ 1\n' >"$_mg_h/.config/fish/conf.d/corti-claude.fish"
+  _mg_run - "$B" && _pk_rc=0 || _pk_rc=$?
+  check "migrate: a foreign legacy fish file is left alone" "$_pk_rc:$(cat "$_mg_h/.config/fish/conf.d/corti-claude.fish" 2>/dev/null)" "0:set -x BAZ 1"
+
   # A clone wrapper in a bin dir only setup.sh was told about is not "nothing to migrate".
   sed "s#/path/to/corti-bridge#$_pk/src#" "$REPO/bin/corti-bridge" >"$_mg/other/bin/corti-bridge.new"
   rm -f "$_mg/other/bin/corti-bridge"

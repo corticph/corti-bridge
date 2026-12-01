@@ -22,8 +22,8 @@ _mg_is_clone_wrapper() {
 _mg_block_intact() {
     _mg_want="$(pathrc_block "$3" "$2" | sed 1d)"
     if [ "$3" = fish ]; then
-        # The fish file is deleted whole, so it may hold nothing else.
-        [ "$(grep -v '^$' "$1")" = "$(pathrc_block fish "$2")" ]
+        # The fish file is deleted whole, so it may hold nothing else (a legacy marker counts as ours).
+        [ "$(grep -v '^$' "$1" | sed "s/^$CC_PATH_MARKER_LEGACY\$/$CC_PATH_MARKER/")" = "$(pathrc_block fish "$2")" ]
         return
     fi
     # ENVIRON, not -v: -v rewrites backslashes and BWK awk rejects a newline in it.
@@ -40,9 +40,13 @@ _mg_remove_blocks() {
     for _mg_sh in zsh bash fish; do
         _mg_ok=1
         _mg_has=0
-        [ "$_mg_sh" = fish ] && [ -f "$HOME/.config/fish/conf.d/corti-claude.fish" ] && _mg_has=1
-        for _mg_f in $(pathrc_target_files "$_mg_sh"); do
-            pathrc_already_configured "$_mg_f" || continue
+        _mg_files="$(pathrc_target_files "$_mg_sh")"
+        # pathrc_remove deletes the pre-rename fish file whole, marked or not, so check it too.
+        _mg_legacy="$HOME/.config/fish/conf.d/corti-claude.fish"
+        [ "$_mg_sh" != fish ] || _mg_files="$_mg_files $_mg_legacy"
+        for _mg_f in $_mg_files; do
+            [ -f "$_mg_f" ] || continue
+            pathrc_already_configured "$_mg_f" || [ "$_mg_f" = "$_mg_legacy" ] || continue
             _mg_has=1
             if ! _mg_block_intact "$_mg_f" "$1" "$_mg_sh"; then
                 ui_warn "the PATH block in $(ui_tilde "$_mg_f") doesn't match what setup.sh wrote, so it was left alone"
@@ -144,8 +148,13 @@ EOF
     printf 'Open a new terminal for the change to take effect.\n' >&2
     # Same-version code has the same build id, so this gateway does not restart by itself, and it
     # reads its prompt files from the clone.
-    _mg_gpid="$(gateway_pid || true)"
-    if [ -n "$_mg_gpid" ] && ps -o command= -p "$_mg_gpid" 2>/dev/null | grep -qF "$_mg_clone/gateway.mjs"; then
+    # Every port's pid file: the wrapper just removed served them all.
+    _mg_live=0
+    for _mg_pf in "$CORTI_DIR"/gateway-*.pid; do
+        _mg_gpid="$(cat "$_mg_pf" 2>/dev/null)" || continue
+        ps -o command= -p "${_mg_gpid:-0}" 2>/dev/null | grep -qF "$_mg_clone/gateway.mjs" && _mg_live=1
+    done
+    if [ "$_mg_live" = 1 ]; then
         printf 'A gateway is still running the clone, and its advisor consults can fail until it restarts:\n' >&2
         printf 'run corti-bridge restart when no session is open,\n' >&2
         printf 'then delete %s yourself if you want it gone.\n' "$(ui_tilde "$_mg_clone")" >&2
