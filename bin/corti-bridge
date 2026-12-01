@@ -465,7 +465,8 @@ case "${1:-}" in
         fi
         if [ "$_cc_lib_ok" != 1 ]; then
             echo "corti-bridge: doctor needs the full lib (run ./setup.sh from your clone first, or set CORTI_PROXY_DIR)" >&2
-            exit 1
+            # 2, doctor's "broken": a caller reading 1 as "warnings only" would pass an install that can't run.
+            exit 2
         fi
         unset _cc_lib_ok
         shift
