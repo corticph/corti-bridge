@@ -137,7 +137,8 @@ EOF
     # Same-version code has the same build id, so the gateway does not restart by itself, and it
     # reads its prompt files from the clone.
     if gateway_is_ours "$(gateway_health)"; then
-        printf 'A gateway is still running the clone: run corti-bridge restart when no session is open,\n' >&2
+        printf 'A gateway is still running the clone, and its advisor consults can fail until it restarts:\n' >&2
+        printf 'run corti-bridge restart when no session is open,\n' >&2
         printf 'then delete %s yourself if you want it gone.\n' "$(ui_tilde "$_mg_clone")" >&2
     else
         printf 'The clone at %s is no longer used: delete it yourself if you want it gone.\n' "$(ui_tilde "$_mg_clone")" >&2
