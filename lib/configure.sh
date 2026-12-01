@@ -312,7 +312,8 @@ configure_run_verb() {
 
   # Two installs share one gateway port and state dir; PATH order decides which one runs.
   _cf_clone="${CORTI_PROXY_BIN_DIR:-${CC_PROXY_BIN_DIR:-$HOME/.local/bin}}/corti-bridge"
-  if [ "${INSTALL_MODE:-}" = package ] && [ -f "$_cf_clone" ]; then
+  # A clone wrapper is a copied file; a symlink there is npm's own bin (npm prefix ~/.local).
+  if [ "${INSTALL_MODE:-}" = package ] && [ -f "$_cf_clone" ] && [ ! -L "$_cf_clone" ]; then
     ui_warn "a clone install is also present at $(ui_tilde "$_cf_clone")"
     ui_detail "  whichever comes first on PATH runs; remove one (the clone: ./setup.sh --uninstall)"
   fi
@@ -323,6 +324,14 @@ configure_run_verb() {
     return 1
   fi
   CC_PROFILE_DIR="$(models_env_get "$CC_STATE_DIR/profile.env" CLAUDE_CONFIG_DIR 2>/dev/null || true)"
+  # A kept profile.env is sourced by every launch too, so it gets the models.env treatment.
+  if ! env -u CLAUDE_CONFIG_DIR sh -c 'set -eu; . "$1"; [ -n "${CLAUDE_CONFIG_DIR:-}" ]' sh \
+    "$CC_STATE_DIR/profile.env" </dev/null >/dev/null 2>&1; then
+    ui_error "$(ui_tilde "$CC_STATE_DIR/profile.env") won't load - every launch would fail"
+    ui_explain "Re-choose it with: corti-bridge setup --fresh"
+    CC_REASON=profile_incomplete
+    return 1
+  fi
 
   ui_step "Configuring models"
   if ! configure_models; then

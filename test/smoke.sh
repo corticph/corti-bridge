@@ -344,6 +344,14 @@ _wf_out="$(
 check "write: failed write reports models_write_failed" "$_wf_out" "1:models_write_failed"
 check "write: failed write keeps the old file" "$(models_env_get "$_wfdir/models.env" OLD)" "1"
 check "write: failed write leaves no temp file" "$(ls "$_wfdir" | grep -c 'models.env.' || :)" "0"
+rm -f "$_wfdir/models.env"
+mkdir "$_wfdir/models.env"
+_wf_out="$(
+  _wf_rc=0
+  CORTI_BEARER=dummy CORTI_BASE_URL=https://example.invalid models_configure "$_wfdir" 1 0 >/dev/null 2>&1 || _wf_rc=$?
+  printf '%s:%s' "$_wf_rc" "${CC_MODELS_FAIL:-}"
+)"
+check "write: a directory named models.env is a failure" "$_wf_out" "1:models_write_failed"
 rm -rf "$_wfdir"
 
 # --- load_models_env: the wrapper exports CORTI_EXPERIMENTAL without aborting ---
@@ -568,6 +576,22 @@ EOF
   check "pkg: setup --fresh --json resets the profile like ./setup.sh --fresh --yes" \
     "$(models_env_get "$_pk/home/.corti-bridge/profile.env" CLAUDE_CONFIG_DIR)" "$_pk/home/.claude"
   cp "$_pk/models.good" "$_pk_mf"
+
+  # A kept profile.env a launch can't load is never reported ready either.
+  cp "$_pk/home/.corti-bridge/profile.env" "$_pk/profile.keep"
+  printf 'CORTI_FOR' >>"$_pk/home/.corti-bridge/profile.env"
+  _pk_out="$(_pk_setup 000)" || :
+  check "pkg: setup truncated profile.env reason" "$(printf '%s' "$_pk_out" | _pk_field reason)" '"profile_incomplete"'
+  cp "$_pk/profile.keep" "$_pk/home/.corti-bridge/profile.env"
+
+  # npm with prefix ~/.local puts its own bin symlink where a clone wrapper would be.
+  ln -s "$B" "$_pk/bin/corti-bridge"
+  check "pkg: npm's own bin symlink is not a clone install (doctor)" \
+    "$(_pk_env "$B" doctor 2>/dev/null | grep -c 'clone install is also present' || :)" "0"
+  _pk_setup 000 >/dev/null || :
+  check "pkg: npm's own bin symlink is not a clone install (setup)" \
+    "$(grep -c 'clone install is also present' "$_pk/err" || :)" "0"
+  rm -f "$_pk/bin/corti-bridge"
 
   # A profile.env that can't be written is a failure, not profile_written:true.
   mv "$_pk/home/.corti-bridge/profile.env" "$_pk/profile.good"

@@ -214,7 +214,7 @@ _d_check_wrapper() {
         _d_report OK wrapper "npm package ${_d_VERSION:-(version unknown)} at $(_d_tilde "$PROXY_DIR")" ""
         _d_check_multi_install
         # Only a clone wrapper that is off PATH needs its own row; on PATH, the installs row named it.
-        if [ -f "$_d_WRAPPER" ] && [ "$_d_multi" != 1 ]; then
+        if [ -f "$_d_WRAPPER" ] && [ ! -L "$_d_WRAPPER" ] && [ "$_d_multi" != 1 ]; then
             _d_report WARN wrapper "a clone install is also present at $(_d_tilde "$_d_WRAPPER")" \
                 "Remove it if unused (./setup.sh --uninstall from its clone): it shares this install's state and gateway port."
         fi

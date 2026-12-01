@@ -217,7 +217,8 @@ models_configure() {
   _md_tmp=''
   # mktemp creates 0600; a plain write honoured the umask, so the moved file is given that mode.
   _md_mode="$(umask -S | tr -d x)"
-  if mkdir -p "$_md_dir" && _md_tmp="$(mktemp "$_md_dir/models.env.XXXXXX")" &&
+  # mv into a directory would "succeed" by moving the file inside it.
+  if [ ! -d "$_md_file" ] && mkdir -p "$_md_dir" && _md_tmp="$(mktemp "$_md_dir/models.env.XXXXXX")" &&
     printf '%s\n' "$_md_env" >"$_md_tmp" && chmod "$_md_mode" "$_md_tmp" && mv "$_md_tmp" "$_md_file"; then
     :
   else
