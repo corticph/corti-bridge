@@ -226,7 +226,8 @@ Usage: corti-bridge setup [--yes] [--json] [--fresh] [--experimental] [--catalog
                   from scratch: no pinned tier is kept
   --experimental  Include beta models when detecting (first run, or with --fresh)
   --catalog FILE  Rank only the models in FILE (a GET /models response body) instead of
-                  fetching /models; re-ranks every tier, keeps an existing profile, keeps no pin
+                  fetching /models; re-ranks every tier but a pinned one the file still
+                  holds (--fresh drops pins too), and keeps an existing profile
 
 Never edits PATH or shell startup files. Re-running without --fresh keeps the existing
 profile and model mapping; pick models per tier with: corti-bridge models
@@ -249,6 +250,7 @@ configure_run_verb() {
   CC_PROFILE_WROTE=0
   CC_PROFILE_DIR=''
   CC_CATALOG=''
+  CC_KEEP_PINS=0
   _cf_catalog_file=''
   for _cf_arg in "$@"; do
     case "$_cf_arg" in
@@ -308,6 +310,8 @@ configure_run_verb() {
     esac
   done
   export CC_ASSUME_YES
+  # A catalog re-rank keeps the pins it still holds; --fresh drops every pin, as it always has.
+  [ -z "$_cf_catalog_file" ] || [ "$CC_ASK_PROFILE" = 1 ] || CC_KEEP_PINS=1
 
   ui_step "corti-bridge setup${CC_VERSION:+ ($CC_VERSION)}"
 

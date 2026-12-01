@@ -147,6 +147,23 @@ models_unknown_window_line() {
   unset _md_uw_prev
 }
 
+# Echoes "tier=id,..." for each pinned tier in models.env $3 whose model the catalog $2 holds.
+# A pin outside the catalog is dropped: the caller chose that catalog's models. $1 = models.mjs.
+models_catalog_pins() {
+  [ -f "$3" ] || return 0
+  _mc_out=''
+  for _mc_tier in fable opus sonnet haiku; do
+    _mc_key="ANTHROPIC_DEFAULT_$(printf '%s' "$_mc_tier" | tr '[:lower:]' '[:upper:]')_MODEL"
+    [ "$(models_env_get "$3" "${_mc_key}_PIN" || true)" = 1 ] || continue
+    _mc_id="$(models_env_get "$3" "$_mc_key" || true)"
+    # --emit rejects an id the catalog lacks, which is the membership test.
+    if [ -n "$_mc_id" ] && node "$1" --emit "$2" "$_mc_tier=$_mc_id" >/dev/null 2>&1; then
+      _mc_out="${_mc_out:+$_mc_out,}$_mc_tier=$_mc_id"
+    fi
+  done
+  printf '%s' "$_mc_out"
+}
+
 # 0 = models.env present and current, 1 = not written (caller records it).
 # Outcome for scripted callers: CC_MODELS_WROTE (1 = this run wrote the file), CC_MODELS_FAIL
 # (reason code when not written), CC_MODELS_HTTP (status behind credentials_rejected / http_error).
@@ -205,10 +222,20 @@ models_configure() {
 
   # Callers set the repo root before sourcing: CC_REPO_DIR from setup.sh, REPO from the tests.
   _md_js="${CC_REPO_DIR:-${REPO:-.}}/lib/models.mjs"
-  # A detection starts from scratch: no tier choice, pinned or not, survives it. Choosing a
-  # model per tier is the picker's job (models_pick); only the opt-in settings below carry over.
-  _md_env="$(node "$_md_js" "$_md_catalog")" || { CC_MODELS_FAIL=models_parse_failed; return 1; }
-  _md_env="$(models_dedupe_fable "$_md_env")"
+  # A detection starts from scratch: no pin survives it, except one the caller's catalog still holds
+  # (setup --catalog without --fresh). Only the opt-in settings below carry over.
+  _md_picks=''
+  [ "${CC_KEEP_PINS:-0}" != 1 ] || _md_picks="$(models_catalog_pins "$_md_js" "$_md_catalog" "$_md_file")"
+  if [ -n "$_md_picks" ]; then
+    _md_env="$(node "$_md_js" --emit "$_md_catalog" "$_md_picks")" || { CC_MODELS_FAIL=models_parse_failed; return 1; }
+    for _md_pick in $(printf '%s' "$_md_picks" | tr ',' ' '); do
+      _md_env="$(printf '%s\nANTHROPIC_DEFAULT_%s_MODEL_PIN="1"' "$_md_env" "$(printf '%s' "${_md_pick%%=*}" | tr '[:lower:]' '[:upper:]')")"
+    done
+  else
+    _md_env="$(node "$_md_js" "$_md_catalog")" || { CC_MODELS_FAIL=models_parse_failed; return 1; }
+  fi
+  # A pinned fable is served as chosen, as in the picker.
+  case ",$_md_picks," in *,fable=*) ;; *) _md_env="$(models_dedupe_fable "$_md_env")" ;; esac
 
   # Read before overwrite so --fresh keeps an existing CORTI_EXPERIMENTAL.
   _md_env="$(printf '%s\n%s' "$_md_env" "$(models_experimental_line "$_md_exp" "$_md_file")")"

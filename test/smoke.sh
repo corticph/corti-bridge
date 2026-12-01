@@ -586,13 +586,19 @@ EOF
   check "pkg: setup --catalog ok without a fetch" "$_pk_rc:$(printf '%s' "$_pk_out" | _pk_field models_written)" "0:true"
   check "pkg: setup --catalog ranks only its models" "$(_pk_tiers)" "corti-s1-mini corti-s1-mini corti-s1-mini-instant "
   printf '{"data":[{"id":"corti-s1","max_input_tokens":1048576},{"id":"corti-s1-mini-instant","max_input_tokens":262144}]}' >"$_pk/cat-b.json"
-  # A pin on a model the new catalog still holds must go too: --catalog keeps no pin.
-  printf 'ANTHROPIC_DEFAULT_HAIKU_MODEL_PIN="1"\n' >>"$_pk_mf"
+  # A pin survives when the new catalog holds its model (sonnet), and re-ranks when it doesn't (opus).
+  sed 's/^ANTHROPIC_DEFAULT_SONNET_MODEL=.*/ANTHROPIC_DEFAULT_SONNET_MODEL="corti-s1-mini-instant"/' "$_pk_mf" >"$_pk/m.tmp"
+  { cat "$_pk/m.tmp"; printf 'ANTHROPIC_DEFAULT_SONNET_MODEL_PIN="1"\nANTHROPIC_DEFAULT_OPUS_MODEL_PIN="1"\n'; } >"$_pk_mf"
   _pk_out="$(_pk_setup 000 --catalog="$_pk/cat-b.json")" || :
-  check "pkg: setup --catalog re-ranks for a new catalog" "$(_pk_tiers)" "corti-s1 corti-s1 corti-s1-mini-instant "
+  check "pkg: setup --catalog keeps only the pins it still holds" \
+    "$(_pk_tiers)$(grep '_PIN=' "$_pk_mf" | tr '\n' ' ')" \
+    'corti-s1 corti-s1-mini-instant corti-s1-mini-instant ANTHROPIC_DEFAULT_SONNET_MODEL_PIN="1" '
   check "pkg: setup --catalog keeps a custom profile" \
     "$(printf '%s' "$_pk_out" | _pk_field profile_written):$(models_env_get "$_pk_pf" CLAUDE_CONFIG_DIR)" "false:$_pk/custom-profile"
-  check "pkg: setup --catalog keeps no pin" "$(grep -c '_PIN=' "$_pk_mf" || :)" "0"
+  cp "$_pk_pf" "$_pk/profile.custom"
+  _pk_out="$(_pk_setup 000 --catalog "$_pk/cat-b.json" --fresh)" || :
+  check "pkg: setup --catalog --fresh drops every pin" "$(_pk_tiers)$(grep -c '_PIN=' "$_pk_mf" || :)" "corti-s1 corti-s1 corti-s1-mini-instant 0"
+  cp "$_pk/profile.custom" "$_pk_pf"
   cp "$_pk_mf" "$_pk/models.cat"
   cp "$_pk_pf" "$_pk/profile.cat"
   printf '{"data":[{"id":"corti-s1"' >"$_pk/cat-bad.json"
