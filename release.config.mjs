@@ -89,13 +89,16 @@ const slack = process.env.SLACK_WEBHOOK
                   packageName: PACKAGE,
                   onSuccessFunction: slackSuccessMessage,
                   slackWebhookEnVar: "SLACK_WEBHOOK",
+                  // Only stable releases are announced.
+                  branchesConfig: [{ pattern: "alpha", notifyOnSuccess: false }],
               },
           ],
       ]
     : [];
 
 export default {
-    branches: ["main"],
+    // A push to alpha publishes 1.x.y-alpha.N under the alpha dist-tag.
+    branches: ["main", { name: "alpha", prerelease: true }],
     plugins: [
         ["@semantic-release/commit-analyzer", { parserOpts: PARSER_OPTS }],
         ["@semantic-release/release-notes-generator", { parserOpts: PARSER_OPTS }],
