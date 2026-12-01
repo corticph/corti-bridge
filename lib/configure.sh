@@ -141,7 +141,7 @@ configure_catalog_load() {
   if ! CC_CATALOG="$(cat -- "$1" 2>/dev/null)" ||
     ! node "$CC_REPO_DIR/lib/models.mjs" "$CC_CATALOG" >/dev/null 2>&1; then
     CC_CATALOG=''
-    ui_error "$1 is not a /models response with a usable chat model"
+    ui_error "can't read $1, or it is not a /models response with a usable chat model"
     ui_explain "Pass the body of GET /models, keeping the entries to rank." "" "Nothing was configured."
     return 1
   fi
@@ -226,7 +226,7 @@ Usage: corti-bridge setup [--yes] [--json] [--fresh] [--experimental] [--catalog
                   from scratch: no pinned tier is kept
   --experimental  Include beta models when detecting (first run, or with --fresh)
   --catalog FILE  Rank only the models in FILE (a GET /models response body) instead of
-                  fetching them; re-ranks every tier, keeps the profile, no pin is kept
+                  fetching /models; re-ranks every tier, keeps an existing profile, keeps no pin
 
 Never edits PATH or shell startup files. Re-running without --fresh keeps the existing
 profile and model mapping; pick models per tier with: corti-bridge models
@@ -282,7 +282,7 @@ configure_run_verb() {
       # Re-ranks models only: the caller chose models, not a profile, so profile.env is kept.
       --catalog=?*) _cf_catalog_file="${_cf_arg#--catalog=}"; CC_DETECT_MODELS=1 ;;
       --catalog)
-        if [ $# -gt 0 ] && [ -n "$1" ]; then
+        if [ $# -gt 0 ] && [ -n "$1" ] && case "$1" in --*) false ;; esac; then
           _cf_catalog_file="$1"
           shift
           CC_DETECT_MODELS=1
