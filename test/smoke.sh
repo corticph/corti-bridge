@@ -621,6 +621,72 @@ EOF
 
   _pk_env "$B" --stop >/dev/null 2>&1 && _pk_rc=0 || _pk_rc=$?
   check "pkg: --stop with no gateway exits 0" "$_pk_rc" "0"
+
+  # --- migrate: a clone wrapper ahead of the npm bin, PATH blocks in two shells ---
+  # env -i: no ZDOTDIR, CORTI_PROXY_DIR or real PATH entry may reach the run.
+  _mg="$SCRATCH/mg"
+  _mg_h="$_mg/home"
+  _mg_c="$_mg_h/.local/bin/corti-bridge"
+  mkdir -p "$_mg_h/.local/bin" "$_mg/dotfiles" "$_mg/other/bin"
+  _mg_block() { (HOME="$_mg_h"; . "$REPO/lib/ui.sh"; . "$REPO/lib/pathrc.sh"; pathrc_block "$1" "$_mg_h/.local/bin"); }
+  _mg_reset() {
+    sed "s#/path/to/corti-bridge#$_pk/src#" "$REPO/bin/corti-bridge" >"$_mg_c"
+    chmod +x "$_mg_c"
+    printf 'export FOO=1\n\n%s\n' "$(_mg_block zsh)" >"$_mg/dotfiles/zshrc"
+    chmod 600 "$_mg/dotfiles/zshrc"
+    ln -sf "$_mg/dotfiles/zshrc" "$_mg_h/.zshrc"
+    # An edited block: the user's own line inside it must survive.
+    _mg_block bash | sed 's/^esac$/  export BAR=1\nesac/' >"$_mg_h/.bash_profile"
+  }
+  # $1 is PATH ("-" = the clone wrapper ahead of the npm bin); a VAR=x prefix on a function
+  # call would outlive the call in dash.
+  _mg_run() {
+    _mg_p="$1"
+    shift
+    [ "$_mg_p" != - ] || _mg_p="$_mg_h/.local/bin:$_pk/prefix/bin:/usr/bin:/bin"
+    env -i HOME="$_mg_h" SHELL=/bin/bash PATH="$_mg_p" CORTI_PORT=45933 NO_COLOR=1 "$@" migrate >"$_mg/out" 2>&1
+  }
+  _mg_reset
+  _mg_bash_before="$(cksum <"$_mg_h/.bash_profile")"
+
+  _mg_run "$_mg_h/.local/bin:/usr/bin:/bin" "$_mg_c" && _pk_rc=0 || _pk_rc=$?
+  check "migrate: no npm install on PATH refuses" "$_pk_rc:$([ -f "$_mg_c" ] && echo kept):$(grep -c 'no other corti-bridge on PATH' "$_mg/out")" "1:kept:1"
+  _mg_run - env CORTI_PROXY_DIR="$_pk/src" "$_mg_c" && _pk_rc=0 || _pk_rc=$?
+  check "migrate: CORTI_PROXY_DIR set refuses" "$_pk_rc:$([ -f "$_mg_c" ] && echo kept):$(grep -c 'CORTI_PROXY_DIR is set' "$_mg/out")" "1:kept:1"
+  ln -s "$_pk/src/bin/corti-bridge" "$_mg/other/bin/corti-bridge"
+  _mg_run "$_mg_h/.local/bin:$_mg/other/bin:$_pk/prefix/bin:/usr/bin:/bin" "$_mg_c" && _pk_rc=0 || _pk_rc=$?
+  check "migrate: a source tree next on PATH refuses" "$_pk_rc:$([ -f "$_mg_c" ] && echo kept):$(grep -c 'not an npm install' "$_mg/out")" "1:kept:1"
+  printf '#!/bin/sh\necho mine\n' >"$_mg/foreign" && chmod +x "$_mg/foreign" && cp "$_mg/foreign" "$_mg_c"
+  _mg_run - "$B" && _pk_rc=0 || _pk_rc=$?
+  check "migrate: a foreign file at the wrapper path refuses" "$_pk_rc:$(cmp -s "$_mg/foreign" "$_mg_c" && echo kept):$(grep -c 'not a corti-bridge clone wrapper' "$_mg/out")" "1:kept:1"
+
+  # Another program in the bin dir keeps the PATH block.
+  _mg_reset
+  : >"$_mg_h/.local/bin/other-tool"
+  _mg_run - "$_mg_c" && _pk_rc=0 || _pk_rc=$?
+  check "migrate: wrapper removed" "$_pk_rc:$([ -e "$_mg_c" ] && echo kept || echo gone)" "0:gone"
+  check "migrate: other programs keep the PATH block" "$(count_markers "$_mg/dotfiles/zshrc")" "1"
+  rm -f "$_mg_h/.local/bin/other-tool"
+
+  # The bin dir is otherwise empty: blocks go from every shell, $SHELL is bash.
+  _mg_reset
+  _mg_run - "$_mg_c" && _pk_rc=0 || _pk_rc=$?
+  check "migrate: run by the clone wrapper itself exits 0" "$_pk_rc" "0"
+  check "migrate: zsh block removed under SHELL=bash" "$(count_markers "$_mg/dotfiles/zshrc")" "0"
+  check "migrate: symlinked rc stays a symlink" "$([ -L "$_mg_h/.zshrc" ] && echo link)" "link"
+  check "migrate: rc keeps the user's lines and mode" \
+    "$(grep -c 'export FOO=1' "$_mg/dotfiles/zshrc"):$(ls -l "$_mg/dotfiles/zshrc" | cut -c1-10)" "1:-rw-------"
+  check "migrate: an edited block is left alone" "$(cksum <"$_mg_h/.bash_profile")" "$_mg_bash_before"
+  check "migrate: says the clone path" "$(grep -c "$_pk/src" "$_mg/out")" "1"
+  _mg_run - "$B" && _pk_rc=0 || _pk_rc=$?
+  check "migrate: a rerun has nothing to do" "$_pk_rc:$(grep -c 'nothing to migrate' "$_mg/out")" "0:1"
+
+  # A clone wrapper in a bin dir only setup.sh was told about is not "nothing to migrate".
+  sed "s#/path/to/corti-bridge#$_pk/src#" "$REPO/bin/corti-bridge" >"$_mg/other/bin/corti-bridge.new"
+  rm -f "$_mg/other/bin/corti-bridge"
+  mv "$_mg/other/bin/corti-bridge.new" "$_mg/other/bin/corti-bridge" && chmod +x "$_mg/other/bin/corti-bridge"
+  _mg_run "$_mg/other/bin:$_pk/prefix/bin:/usr/bin:/bin" "$B" && _pk_rc=0 || _pk_rc=$?
+  check "migrate: a clone wrapper elsewhere on PATH refuses" "$_pk_rc:$(grep -c 'outside' "$_mg/out")" "1:1"
 fi
 
 # --- npm update check: which registry versions count as newer ---

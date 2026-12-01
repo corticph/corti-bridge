@@ -144,6 +144,21 @@ pathrc_ensure() {
   return 1
 }
 
+# The file a symlink chain ends at (BSD readlink has no -f); a plain file is itself.
+pathrc_resolve() {
+  _prc_p="$1"
+  _prc_n=0
+  while [ -L "$_prc_p" ] && [ "$_prc_n" -lt 40 ]; do
+    _prc_t="$(readlink "$_prc_p")" || break
+    case "$_prc_t" in
+      /*) _prc_p="$_prc_t" ;;
+      *) _prc_p="$(dirname -- "$_prc_p")/$_prc_t" ;;
+    esac
+    _prc_n=$((_prc_n + 1))
+  done
+  printf '%s' "$_prc_p"
+}
+
 # Removal for --uninstall. The range ends at the first `esac` after the marker, which is the
 # block's own. Avoid `sed -i`: BSD wants `-i ''`, GNU wants a bare `-i`.
 pathrc_remove() {
@@ -169,13 +184,25 @@ pathrc_remove() {
         ui_wrote "removed $(ui_tilde "$_prc_f")"
         ;;
       *)
-        cp -p "$_prc_f" "$_prc_f.corti-bridge.bak" 2>/dev/null || true
+        if ! cp -p "$_prc_f" "$_prc_f.corti-bridge.bak" 2>/dev/null; then
+          ui_warn "could not back up $(ui_tilde "$_prc_f"), so it was left unchanged"
+          continue
+        fi
+        # Write through a symlinked rc (dotfile managers): mv onto the link would replace it.
+        # The temp file sits beside the real file and starts as a copy, so it keeps its mode.
+        _prc_real="$(pathrc_resolve "$_prc_f")"
         # Delete the block for BOTH markers: a legacy block has the old marker
         # text but the same esac-terminated structure.
-        sed -e "/^$CC_PATH_MARKER\$/,/^esac\$/d" \
-            -e "/^$CC_PATH_MARKER_LEGACY\$/,/^esac\$/d" "$_prc_f" >"$_prc_f.tmp" &&
-          mv "$_prc_f.tmp" "$_prc_f"
-        ui_wrote "removed the PATH block from $(ui_tilde "$_prc_f")"
+        if cp -p "$_prc_real" "$_prc_real.corti-bridge.tmp" 2>/dev/null &&
+          sed -e "/^$CC_PATH_MARKER\$/,/^esac\$/d" \
+            -e "/^$CC_PATH_MARKER_LEGACY\$/,/^esac\$/d" "$_prc_real" >"$_prc_real.corti-bridge.tmp" &&
+          mv "$_prc_real.corti-bridge.tmp" "$_prc_real"; then
+          ui_wrote "removed the PATH block from $(ui_tilde "$_prc_f")"
+        else
+          rm -f "$_prc_real.corti-bridge.tmp"
+          ui_warn "could not rewrite $(ui_tilde "$_prc_f"), so it was left unchanged"
+          continue
+        fi
         ;;
     esac
     _prc_removed=1

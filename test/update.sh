@@ -126,6 +126,11 @@ check "and does not restart again on the next launch" \
 CORTI_BEARER=test
 CORTI_NO_UPDATE_CHECK=1 sh "$BRIDGE" >/dev/null 2>&1
 
+# --- M. the one-time migrate notice: a clone that is not behind still gets it, once ------
+check "migrate notice: not in print mode" "$(launch_count 'corti-bridge migrate' -p hi)" "0"
+check "migrate notice: shown after a session" "$(launch_count 'corti-bridge migrate')" "1"
+check "migrate notice: shown only once" "$(launch_count 'corti-bridge migrate')" "0"
+
 # --- E-H. the notice and its guards -----------------------------------------------------
 echo "// up1" >> "$SCRATCH/up/translate.mjs"
 git -C "$SCRATCH/up" commit -qam up1

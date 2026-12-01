@@ -352,7 +352,7 @@ Nothing it writes takes effect in the terminal you ran it from — a script can'
 ./setup.sh --uninstall
 ```
 
-removes the wrapper and the PATH block. It leaves `~/.corti-bridge` alone, since that's your model mapping and profile choice, and prints the path so you can delete it yourself.
+removes the wrapper and the PATH block (a symlinked startup file is edited through the link, after a backup). It leaves `~/.corti-bridge` alone, since that's your model mapping and profile choice, and prints the path so you can delete it yourself.
 
 An npm install writes nothing outside npm's prefix and `~/.corti-bridge`: `npm rm -g @corti/bridge` removes it, and the state directory stays for the same reason.
 
@@ -368,6 +368,8 @@ The same tree ships two ways, and the wrapper works out which one it is running 
 | Update | `corti-bridge update` (git pull) | `npm i -g @corti/bridge@latest`; `corti-bridge update` prints that command |
 | Update notice | once a day, commits behind `main` | once a day, a newer release on npm (`npm view`, cached; a prerelease install is never prompted) |
 | Uninstall | `./setup.sh --uninstall` | `npm rm -g @corti/bridge` |
+
+**Moving a clone install to npm.** `npm i -g @corti/bridge`, then `corti-bridge migrate`. Migrate checks that an npm install of corti-bridge is the next `corti-bridge` on `PATH`, then removes the clone's wrapper from `~/.local/bin`. It removes the PATH block from every shell's startup file only when that directory holds nothing else, because other programs there (often `claude` itself) may need it. It never touches the clone, `~/.corti-bridge` or a running gateway: a gateway the clone started keeps running the clone's code until `corti-bridge restart`, so restart before deleting the clone. Anything unexpected (a wrapper `setup.sh` didn't write, a non-npm `corti-bridge` next on `PATH`, `CORTI_PROXY_DIR` set, an edited PATH block) is refused or left alone, with nothing changed. A clone on `main` shows a one-time notice about this after a session.
 
 - **Finding the code.** `PROXY_DIR` comes from `CORTI_PROXY_DIR` if set, then the path `setup.sh` baked in, then the wrapper's own location: it follows `$0` through symlinks (npm's bin is a relative symlink) and takes the physical directory above `bin/`. Running `bin/corti-bridge` straight from a clone therefore works without `setup.sh`.
 - **The mode** is `clone` when that directory has a `.git` directory (the test the update check and doctor already make, so `npm link` of a clone behaves as a clone). It is `package` when it has `package.json` but no `setup.sh`: the published package never ships `setup.sh`. Anything else is `unknown`, which covers a git worktree (`.git` is a file) and a source tarball. Those behave as they did before npm packaging: `update` refuses ("not a git clone") and doctor runs its clone checks. `setup --json` reports the mode as `install_mode`.

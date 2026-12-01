@@ -58,7 +58,7 @@ if [ "$PROXY_DIR" = /path/to/corti-bridge ]; then
     if [ -n "$_sd" ] && [ -f "$_sd/gateway.mjs" ]; then PROXY_DIR="$_sd"; fi
     unset _sd
 fi
-unset -f _self_dir 2>/dev/null || true
+# _self_dir stays defined: migrate resolves the npm install's tree with it.
 unset _sd_p _sd_n _sd_t 2>/dev/null || true
 
 # clone uses the same -d .git test update and doctor make. The npm package never ships setup.sh, so
@@ -305,6 +305,23 @@ update_notice() {
     echo "  corti-bridge update" >&2
 }
 
+# Once per clone, after a session: corti-bridge also ships as an npm package. Same gates as the
+# commits-behind notice, plus clone only (update_enabled also passes npm installs).
+migrate_notice_due() {
+    [ "$INSTALL_MODE" = clone ] || return 1
+    update_enabled "$@" || return 1
+    [ ! -f "$CORTI_DIR/migrate.noticed" ]
+}
+
+migrate_notice() {
+    _u_pkg="$(pkg_field name)"
+    echo "" >&2
+    echo "corti-bridge: now also an npm package. To switch this install over:" >&2
+    echo "  npm i -g ${_u_pkg:-@corti/bridge}" >&2
+    echo "  corti-bridge migrate" >&2
+    mkdir -p "$CORTI_DIR" && : > "$CORTI_DIR/migrate.noticed" 2>/dev/null || true
+}
+
 # --stop / --restart bypass the credential and claude-installed guards: --stop needs
 # neither; --restart needs creds but not claude.
 case "${1:-}" in
@@ -342,6 +359,22 @@ case "${1:-}" in
         fi
         echo "corti-bridge: update needs the full lib (run ./setup.sh from your clone first, or set CORTI_PROXY_DIR)" >&2
         exit 1
+        ;;
+    migrate)
+        # Moves a clone install onto the npm install; needs no creds, claude or gateway.
+        for _cc_lib in ui pathrc doctor migrate; do
+            if [ ! -f "$PROXY_DIR/lib/$_cc_lib.sh" ]; then
+                echo "corti-bridge: migrate needs the full lib (missing lib/$_cc_lib.sh) — run it from the npm install" >&2
+                exit 1
+            fi
+        done
+        . "$PROXY_DIR/lib/ui.sh"
+        . "$PROXY_DIR/lib/pathrc.sh"
+        . "$PROXY_DIR/lib/doctor.sh"
+        . "$PROXY_DIR/lib/migrate.sh"
+        shift
+        migrate_run "$@"
+        exit $?
         ;;
     --restart|restart)
         mkdir -p "$CORTI_DIR"
@@ -499,6 +532,7 @@ Usage: corti-bridge [--anthropic] [args passed to claude]
        corti-bridge doctor [--deep]
        corti-bridge models [--experimental] [--reset]
        corti-bridge update [--dry-run]
+       corti-bridge migrate
        corti-bridge theme
        corti-bridge help
 
@@ -513,6 +547,8 @@ Usage: corti-bridge [--anthropic] [args passed to claude]
                applies when (never restarts a running gateway; --dry-run just reports).
                An npm install prints the npm command instead
   upgrade      Alias for update
+  migrate      Move a clone install (./setup.sh) onto the npm install: removes the clone's
+               wrapper and its PATH block, keeps ~/.corti-bridge and the clone itself
   doctor       Run diagnostics on the install, gateway, and state (no creds needed)
   doctor --deep  Also probe Corti's /models endpoint (active; needs CORTI_BEARER)
   models       Interactively pick which Corti model backs each tier (needs creds)
@@ -718,10 +754,13 @@ export API_FORCE_IDLE_TIMEOUT="${API_FORCE_IDLE_TIMEOUT:-0}"
 # exec is the normal path: the wrapper's job is done and it should get out of the way. It is
 # given up only when a notice is waiting, because printing one means outliving the session.
 _u_behind="$(update_behind "$@" || true)"
-if [ -n "$_u_behind" ]; then
+_u_migrate=0
+if migrate_notice_due "$@"; then _u_migrate=1; fi
+if [ -n "$_u_behind" ] || [ "$_u_migrate" = 1 ]; then
     _u_status=0
     CLAUDE_CONFIG_DIR="$profile_dir" claude "$@" || _u_status=$?
     update_notice "$_u_behind"
+    if [ "$_u_migrate" = 1 ]; then migrate_notice; fi
     exit "$_u_status"
 fi
 CLAUDE_CONFIG_DIR="$profile_dir" exec claude "$@"
