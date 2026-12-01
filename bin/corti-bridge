@@ -324,6 +324,57 @@ migrate_notice() {
     { mkdir -p "$CORTI_DIR" && printf "" > "$CORTI_DIR/migrate.noticed"; } 2>/dev/null || true
 }
 
+# Newest ~/.env block major this wrapper reads; an unversioned `# >>> corti-cli >>>` is v1.
+CREDS_BLOCK_MAJOR=2
+
+# $1 = field: the value of the last complete corti-cli block in ~/.env (`major` = its version).
+# Values are taken verbatim after the first `=`, as corti-cli's rc loader exports them.
+creds_block_get() {
+    awk -v want="$1" '
+        /^# >>> corti-cli( v[0-9]+)? >>>$/ {
+            inb = 1; v = 1; b = ""; u = ""
+            if (match($0, / v[0-9]+ /)) v = substr($0, RSTART + 2, RLENGTH - 3) + 0
+            next
+        }
+        inb && /^# <<< corti-cli( v[0-9]+)? <<<$/ { inb = 0; found = 1; fv = v; fb = b; fu = u; next }
+        inb && /^CORTI_BEARER=/ { b = substr($0, 14) }
+        inb && /^CORTI_BASE_URL=/ { u = substr($0, 16) }
+        END {
+            if (!found) exit
+            if (want == "major") printf "%s", fv
+            else if (want == "CORTI_BEARER") printf "%s", fb
+            else if (want == "CORTI_BASE_URL") printf "%s", fu
+        }' "$HOME/.env" 2>/dev/null || true
+}
+
+# Shell env wins; only when it sets neither credential does corti-cli's ~/.env block fill both,
+# so a shell override never pairs with the block's other half. The file is parsed, never sourced.
+# CORTI_CREDS_SOURCE (for doctor): shell, env-block-vN, env-block-vN-unsupported, or none.
+creds_load() {
+    CORTI_CREDS_SOURCE=none
+    if [ -n "${CORTI_BEARER:-}" ] || [ -n "${CORTI_BASE_URL:-}" ]; then
+        CORTI_CREDS_SOURCE=shell
+        return 0
+    fi
+    [ -f "$HOME/.env" ] || return 0
+    _cl_major="$(creds_block_get major)"
+    case "$_cl_major" in '' | *[!0-9]*) return 0 ;; esac
+    if [ "$_cl_major" -lt 1 ] || [ "$_cl_major" -gt "$CREDS_BLOCK_MAJOR" ]; then
+        CORTI_CREDS_SOURCE="env-block-v$_cl_major-unsupported"
+        return 0
+    fi
+    _cl_bearer="$(creds_block_get CORTI_BEARER)"
+    _cl_url="$(creds_block_get CORTI_BASE_URL)"
+    if [ -n "$_cl_bearer" ] && [ -n "$_cl_url" ]; then
+        CORTI_BEARER="$_cl_bearer"
+        CORTI_BASE_URL="$_cl_url"
+        export CORTI_BEARER CORTI_BASE_URL
+        CORTI_CREDS_SOURCE="env-block-v$_cl_major"
+    fi
+    unset _cl_major _cl_bearer _cl_url
+}
+creds_load
+
 # --stop / --restart bypass the credential and claude-installed guards: --stop needs
 # neither; --restart needs creds but not claude.
 case "${1:-}" in
