@@ -593,12 +593,21 @@ EOF
   check "pkg: setup --catalog keeps only the pins it still holds" \
     "$(_pk_tiers)$(grep '_PIN=' "$_pk_mf" | tr '\n' ' ')" \
     'corti-s1 corti-s1-mini-instant corti-s1-mini-instant ANTHROPIC_DEFAULT_SONNET_MODEL_PIN="1" '
+  check "pkg: setup --catalog says which pin it dropped" "$(grep -c 'opus pin corti-s1-mini is not in the catalog' "$_pk/err" || :)" "1"
   check "pkg: setup --catalog keeps a custom profile" \
     "$(printf '%s' "$_pk_out" | _pk_field profile_written):$(models_env_get "$_pk_pf" CLAUDE_CONFIG_DIR)" "false:$_pk/custom-profile"
   cp "$_pk_pf" "$_pk/profile.custom"
   _pk_out="$(_pk_setup 000 --catalog "$_pk/cat-b.json" --fresh)" || :
   check "pkg: setup --catalog --fresh drops every pin" "$(_pk_tiers)$(grep -c '_PIN=' "$_pk_mf" || :)" "corti-s1 corti-s1 corti-s1-mini-instant 0"
+  check "pkg: setup --catalog --fresh resets the profile" "$(models_env_get "$_pk_pf" CLAUDE_CONFIG_DIR)" "$_pk/home/.claude"
   cp "$_pk/profile.custom" "$_pk_pf"
+  # A kept fable pin never repeats opus, even with the fingerprint probe offline.
+  printf 'ANTHROPIC_DEFAULT_FABLE_MODEL="corti-s1-ultra"\nANTHROPIC_DEFAULT_FABLE_MODEL_PIN="1"\n' >>"$_pk_mf"
+  printf '{"data":[{"id":"corti-s1-ultra","max_input_tokens":1048576},{"id":"corti-s1-mini-instant","max_input_tokens":262144}]}' >"$_pk/cat-u.json"
+  _pk_setup 000 --catalog "$_pk/cat-u.json" >/dev/null || :
+  check "pkg: setup --catalog drops a pinned fable that repeats opus" \
+    "$(models_env_get "$_pk_mf" ANTHROPIC_DEFAULT_OPUS_MODEL):$(grep -c '^ANTHROPIC_DEFAULT_FABLE' "$_pk_mf" || :)" "corti-s1-ultra:0"
+  _pk_setup 000 --catalog "$_pk/cat-b.json" >/dev/null || :
   cp "$_pk_mf" "$_pk/models.cat"
   cp "$_pk_pf" "$_pk/profile.cat"
   printf '{"data":[{"id":"corti-s1"' >"$_pk/cat-bad.json"

@@ -87,8 +87,8 @@ models_fingerprint() {
     sed -n 's/.*"system_fingerprint"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1
 }
 
-# Drops the fable tier when its fingerprint matches opus. An empty fingerprint = no dedupe
-# (unreachable/cold gateway leaves tiers as ranked).
+# Drops the fable tier when it is opus by id or, unless $2 = id-only, by fingerprint. An empty
+# fingerprint = no dedupe (unreachable/cold gateway leaves tiers as ranked).
 # $1 models.env content; echoes it back, fable lines removed if they are a duplicate.
 models_dedupe_fable() {
   _md_fb="$(printf '%s\n' "$1" | sed -n 's/^ANTHROPIC_DEFAULT_FABLE_MODEL="\(.*\)"$/\1/p')"
@@ -97,8 +97,13 @@ models_dedupe_fable() {
     return 0
   fi
   _md_op="$(printf '%s\n' "$1" | sed -n 's/^ANTHROPIC_DEFAULT_OPUS_MODEL="\(.*\)"$/\1/p')"
-  _md_fp_fb="$(models_fingerprint "$_md_fb")"
-  _md_fp_op="$(models_fingerprint "$_md_op")"
+  _md_fp_fb=''
+  if [ "$_md_fb" = "$_md_op" ]; then
+    _md_fp_fb=same _md_fp_op=same
+  elif [ "${2:-}" != id-only ]; then
+    _md_fp_fb="$(models_fingerprint "$_md_fb")"
+    _md_fp_op="$(models_fingerprint "$_md_op")"
+  fi
 
   if [ -n "$_md_fp_fb" ] && [ "$_md_fp_fb" = "$_md_fp_op" ]; then
     ui_detail "$_md_fb is $_md_op under another name - leaving the fable tier unset"
@@ -156,9 +161,13 @@ models_catalog_pins() {
     _mc_key="ANTHROPIC_DEFAULT_$(printf '%s' "$_mc_tier" | tr '[:lower:]' '[:upper:]')_MODEL"
     [ "$(models_env_get "$3" "${_mc_key}_PIN" || true)" = 1 ] || continue
     _mc_id="$(models_env_get "$3" "$_mc_key" || true)"
-    # --emit rejects an id the catalog lacks, which is the membership test.
-    if [ -n "$_mc_id" ] && node "$1" --emit "$2" "$_mc_tier=$_mc_id" >/dev/null 2>&1; then
+    # --emit rejects an id the ranker can't use from this catalog, which is the membership test;
+    # a comma would smuggle a second pick past it.
+    case "$_mc_id" in '' | *,*) continue ;; esac
+    if node "$1" --emit "$2" "$_mc_tier=$_mc_id" >/dev/null 2>&1; then
       _mc_out="${_mc_out:+$_mc_out,}$_mc_tier=$_mc_id"
+    else
+      ui_detail "$_mc_tier pin $_mc_id is not in the catalog - re-ranked"
     fi
   done
   printf '%s' "$_mc_out"
@@ -228,14 +237,18 @@ models_configure() {
   [ "${CC_KEEP_PINS:-0}" != 1 ] || _md_picks="$(models_catalog_pins "$_md_js" "$_md_catalog" "$_md_file")"
   if [ -n "$_md_picks" ]; then
     _md_env="$(node "$_md_js" --emit "$_md_catalog" "$_md_picks")" || { CC_MODELS_FAIL=models_parse_failed; return 1; }
-    for _md_pick in $(printf '%s' "$_md_picks" | tr ',' ' '); do
-      _md_env="$(printf '%s\nANTHROPIC_DEFAULT_%s_MODEL_PIN="1"' "$_md_env" "$(printf '%s' "${_md_pick%%=*}" | tr '[:lower:]' '[:upper:]')")"
+    for _md_tier in FABLE OPUS SONNET HAIKU; do
+      case ",$_md_picks," in
+        *",$(printf '%s' "$_md_tier" | tr '[:upper:]' '[:lower:]')="*)
+          _md_env="$(printf '%s\nANTHROPIC_DEFAULT_%s_MODEL_PIN="1"' "$_md_env" "$_md_tier")" ;;
+      esac
     done
   else
     _md_env="$(node "$_md_js" "$_md_catalog")" || { CC_MODELS_FAIL=models_parse_failed; return 1; }
   fi
-  # A pinned fable is served as chosen, as in the picker.
-  case ",$_md_picks," in *,fable=*) ;; *) _md_env="$(models_dedupe_fable "$_md_env")" ;; esac
+  # A pinned fable skips the fingerprint probe, as in the picker, but never repeats opus by id.
+  case ",$_md_picks," in *,fable=*) _md_dd=id-only ;; *) _md_dd='' ;; esac
+  _md_env="$(models_dedupe_fable "$_md_env" "$_md_dd")"
 
   # Read before overwrite so --fresh keeps an existing CORTI_EXPERIMENTAL.
   _md_env="$(printf '%s\n%s' "$_md_env" "$(models_experimental_line "$_md_exp" "$_md_file")")"
