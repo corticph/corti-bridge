@@ -577,6 +577,38 @@ EOF
     "$(models_env_get "$_pk/home/.corti-bridge/profile.env" CLAUDE_CONFIG_DIR)" "$_pk/home/.claude"
   cp "$_pk/models.good" "$_pk_mf"
 
+  # --catalog ranks only the caller's models; STUB_CURL=000 proves /models is never fetched.
+  _pk_pf="$_pk/home/.corti-bridge/profile.env"
+  printf 'CLAUDE_CONFIG_DIR="%s"\n' "$_pk/custom-profile" >"$_pk_pf"
+  _pk_tiers() { for _t in OPUS SONNET HAIKU; do printf '%s ' "$(models_env_get "$_pk_mf" "ANTHROPIC_DEFAULT_${_t}_MODEL")"; done; }
+  printf '{"data":[{"id":"corti-s1-mini","max_input_tokens":262144},{"id":"corti-s1-mini-instant","max_input_tokens":262144}]}' >"$_pk/cat-a.json"
+  _pk_out="$(_pk_setup 000 --catalog "$_pk/cat-a.json")" && _pk_rc=0 || _pk_rc=$?
+  check "pkg: setup --catalog ok without a fetch" "$_pk_rc:$(printf '%s' "$_pk_out" | _pk_field models_written)" "0:true"
+  check "pkg: setup --catalog ranks only its models" "$(_pk_tiers)" "corti-s1-mini corti-s1-mini corti-s1-mini-instant "
+  printf '{"data":[{"id":"corti-s1","max_input_tokens":1048576},{"id":"corti-s1-mini-instant","max_input_tokens":262144}]}' >"$_pk/cat-b.json"
+  _pk_out="$(_pk_setup 000 --catalog="$_pk/cat-b.json")" || :
+  check "pkg: setup --catalog re-ranks for a new catalog" "$(_pk_tiers)" "corti-s1 corti-s1 corti-s1-mini-instant "
+  check "pkg: setup --catalog keeps a custom profile" \
+    "$(printf '%s' "$_pk_out" | _pk_field profile_written):$(models_env_get "$_pk_pf" CLAUDE_CONFIG_DIR)" "false:$_pk/custom-profile"
+  cp "$_pk_mf" "$_pk/models.cat"
+  cp "$_pk_pf" "$_pk/profile.cat"
+  printf '{"data":[{"id":"corti-s1"' >"$_pk/cat-bad.json"
+  for _pk_c in "$_pk/cat-bad.json" "$_pk/cat-none.json"; do
+    _pk_out="$(_pk_setup ok --catalog "$_pk_c")" && _pk_rc=0 || _pk_rc=$?
+    check "pkg: setup --catalog $(basename "$_pk_c") reason" "$_pk_rc:$(printf '%s' "$_pk_out" | _pk_field reason)" '1:"catalog_invalid"'
+  done
+  cmp -s "$_pk/models.cat" "$_pk_mf" && cmp -s "$_pk/profile.cat" "$_pk_pf" && _pk_same=yes || _pk_same=no
+  check "pkg: setup with a bad catalog changes nothing" "$_pk_same" "yes"
+  mv "$_pk/home/.corti-bridge" "$_pk/state.keep"
+  _pk_setup ok --catalog "$_pk/cat-bad.json" >/dev/null || :
+  [ -e "$_pk/home/.corti-bridge" ] && _pk_sd=yes || _pk_sd=no
+  check "pkg: setup with a bad catalog writes no state" "$_pk_sd" "no"
+  rm -rf "$_pk/home/.corti-bridge"
+  mv "$_pk/state.keep" "$_pk/home/.corti-bridge"
+  _pk_out="$(_pk_setup ok --catalog)" || :
+  check "pkg: setup --catalog without a file is usage" "$(printf '%s' "$_pk_out" | _pk_field reason)" '"usage"'
+  cp "$_pk/models.good" "$_pk_mf"
+
   # A kept profile.env a launch can't load is never reported ready either.
   cp "$_pk/home/.corti-bridge/profile.env" "$_pk/profile.keep"
   printf 'CORTI_FOR' >>"$_pk/home/.corti-bridge/profile.env"
