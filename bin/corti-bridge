@@ -456,7 +456,8 @@ case "${1:-}" in
         # gateway.mjs lives in); an uninstalled wrapper holds the placeholder and the lib is
         # missing, so fall back to the checks that need nothing.
         _cc_lib_ok=0
-        if [ -f "$PROXY_DIR/lib/doctor.sh" ]; then
+        if [ -f "$PROXY_DIR/lib/doctor.sh" ] && [ -f "$PROXY_DIR/lib/ui.sh" ] &&
+            [ -f "$PROXY_DIR/lib/pathrc.sh" ] && [ -f "$PROXY_DIR/lib/models.sh" ]; then
             . "$PROXY_DIR/lib/ui.sh"
             . "$PROXY_DIR/lib/pathrc.sh"
             . "$PROXY_DIR/lib/models.sh"
