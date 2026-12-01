@@ -132,12 +132,23 @@ _d_check_claude() {
 # Check 4 — CORTI_BEARER present. ok message is deliberately hedged: presence
 # is never collapsed into validity.
 _d_check_bearer() {
+    _d_cb_fix="Run 'npx @corti/cli models init', then open a new terminal."
+    case "${CORTI_CREDS_SOURCE:-}" in
+        env-block-v*-unsupported)
+            _d_cb_v="${CORTI_CREDS_SOURCE#env-block-v}"
+            _d_cb_from="none (~/.env block v${_d_cb_v%-unsupported} is newer than this corti-bridge reads)"
+            _d_cb_fix="Update corti-bridge, or open a new terminal so the shell exports the credentials."
+            ;;
+        env-block-v*) _d_cb_from="~/.env block (v${CORTI_CREDS_SOURCE#env-block-v})" ;;
+        '') if [ -n "${CORTI_BEARER:-}" ]; then _d_cb_from=shell; else _d_cb_from=none; fi ;;
+        *) _d_cb_from="$CORTI_CREDS_SOURCE" ;;
+    esac
     if [ -z "${CORTI_BEARER:-}" ]; then
-        _d_report FAIL CORTI_BEARER "not set (or empty)" \
-            "Run 'npx @corti/cli models init', then open a new terminal."
+        _d_report FAIL CORTI_BEARER "not set (or empty); source: $_d_cb_from" "$_d_cb_fix"
     else
-        _d_report OK CORTI_BEARER "set (${#CORTI_BEARER} chars) - not validated against Corti" ""
+        _d_report OK CORTI_BEARER "set (${#CORTI_BEARER} chars, source: $_d_cb_from) - not validated against Corti" ""
     fi
+    unset _d_cb_fix _d_cb_from _d_cb_v
 }
 
 # Check 5 — CORTI_BASE_URL present + shape (glob, looser than gateway regex).

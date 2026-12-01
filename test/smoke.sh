@@ -609,6 +609,31 @@ EOF
   check "pkg: setup --catalog without a file is usage" "$(printf '%s' "$_pk_out" | _pk_field reason)" '"usage"'
   cp "$_pk/models.good" "$_pk_mf"
 
+  # ~/.env fallback: only the last complete corti-cli block counts, values verbatim after the first =.
+  # $1 = marker suffix ("" or " v2"); the bearer's 9 chars prove the split and the kept space.
+  _pk_dotenv() {
+    printf 'CORTI_BEARER=outside\n# >>> corti-cli%s >>>\nCORTI_BEARER=env=bl ck\nCORTI_BASE_URL=https://ai.eu.corti.app/v1\n# <<< corti-cli <<<\nFOO=1\n' \
+      "$1" >"$_pk/home/.env"
+  }
+  _pk_cred() { _pk_env PATH="$_pk/stubs:$PATH" STUB_CATALOG="$_pk_cat" "$@"; }
+  _pk_docline() { _pk_cred "$@" "$B" doctor 2>/dev/null | grep '^\[[A-Z]*\] *CORTI_BEARER' || :; }
+  _pk_dotenv ''
+  _pk_out="$(_pk_cred "$B" setup --json </dev/null 2>"$_pk/err")" && _pk_rc=0 || _pk_rc=$?
+  check "pkg: creds from an unversioned ~/.env block" "$_pk_rc:$(printf '%s' "$_pk_out" | _pk_field creds)" "0:true"
+  check "pkg: doctor names the v1 block" "$(_pk_docline)" "[OK]   CORTI_BEARER     set (9 chars, source: ~/.env block (v1)) - not validated against Corti"
+  check "pkg: block bearer never printed" "$(grep -c 'bl ck' "$_pk/err" || :)" "0"
+  _pk_dotenv ' v2'
+  check "pkg: doctor names the v2 block" "$(_pk_docline | grep -c 'source: ~/.env block (v2)')" "1"
+  check "pkg: shell credentials win over the block" \
+    "$(_pk_docline CORTI_BEARER=shell CORTI_BASE_URL=https://ai.eu.corti.app/v1 | grep -c '(5 chars, source: shell)')" "1"
+  _pk_out="$(_pk_cred CORTI_BASE_URL=https://ai.eu.corti.app/v1 "$B" setup --json </dev/null 2>/dev/null)" || :
+  check "pkg: a half-set shell never borrows the block" "$(printf '%s' "$_pk_out" | _pk_field missing)" '["CORTI_BEARER"]'
+  _pk_dotenv ' v3'
+  _pk_out="$(_pk_cred "$B" setup --json </dev/null 2>/dev/null)" || :
+  check "pkg: a newer block major counts as absent" "$(printf '%s' "$_pk_out" | _pk_field reason)" '"creds_missing"'
+  check "pkg: doctor names the unreadable block" "$(_pk_docline | grep -c 'v3 is newer than this corti-bridge reads')" "1"
+  rm -f "$_pk/home/.env"
+
   # A kept profile.env a launch can't load is never reported ready either.
   cp "$_pk/home/.corti-bridge/profile.env" "$_pk/profile.keep"
   printf 'CORTI_FOR' >>"$_pk/home/.corti-bridge/profile.env"

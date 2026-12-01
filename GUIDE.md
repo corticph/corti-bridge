@@ -238,7 +238,7 @@ The gateway is a background process that outlives any single `corti-bridge` run,
 
 ## Environment reference
 
-Read directly from the shell — no local secrets file.
+Read from the shell. When the shell sets neither `CORTI_BEARER` nor `CORTI_BASE_URL` (a terminal opened before `corti-cli init`), every `corti-bridge` command takes both from the block corti-cli manages in `~/.env`, between `# >>> corti-cli >>>` (or `# >>> corti-cli v2 >>>`) and `# <<< corti-cli <<<`. The file is parsed, never sourced. Only those two keys inside the last complete block are read, each value verbatim after the first `=`. The block counts as absent when it is a version newer than v2, or when it lacks either key. corti-cli's shell loader also exports `CORTI_*` lines outside the block; the bridge does not read those, which can only matter when the shell has neither variable. A shell that sets only one of the two never borrows the other from the block, so a staging URL is never paired with a production bearer. `corti-bridge doctor` names the source: `shell`, `~/.env block (vN)`, or `none`.
 
 | Var | Required | Notes |
 |---|---|---|
@@ -380,7 +380,7 @@ The same tree ships two ways, and the wrapper works out which one it is running 
 
 ## Scripted setup
 
-`corti-bridge setup --json` is for tools that install the bridge and configure it headless (corti-cli does). It is the configure half of `./setup.sh`: dependency and credential checks, the Claude Code profile (`~/.claude`, the `--yes` default), and model detection into `models.env`. It never edits `PATH` or shell files. With `--json` it never prompts either: `--json` implies `--yes`, and nothing reads a terminal (plain `corti-bridge setup` asks the profile question unless `--yes` is given). Credentials come only from `CORTI_BEARER` and `CORTI_BASE_URL` in its environment; the bearer is never printed.
+`corti-bridge setup --json` is for tools that install the bridge and configure it headless (corti-cli does). It is the configure half of `./setup.sh`: dependency and credential checks, the Claude Code profile (`~/.claude`, the `--yes` default), and model detection into `models.env`. It never edits `PATH` or shell files. With `--json` it never prompts either: `--json` implies `--yes`, and nothing reads a terminal (plain `corti-bridge setup` asks the profile question unless `--yes` is given). Credentials come from `CORTI_BEARER` and `CORTI_BASE_URL` in its environment, or from corti-cli's `~/.env` block when the environment sets neither (see the Environment reference); the bearer is never printed.
 
 Progress goes to stderr. Stdout carries exactly one JSON object, also when a check aborts the run or the process is killed. Two exceptions: `--json --help` leaves stdout empty and exits 0 (help configures nothing), and a broken install prints a reduced object with only `ok`, `reason` (`install_broken`), `version` and `install_mode`. `install_mode` is `package`, `clone` or `unknown` (a worktree or source tarball); `version` is `null` when `package.json` is unreadable.
 
@@ -396,7 +396,7 @@ Exit code 0 means `ok: true`; 1 means not ready, and `reason` says why:
 
 | reason | meaning |
 |---|---|
-| `creds_missing` | `CORTI_BEARER` or `CORTI_BASE_URL` unset (`missing` names which); nothing written |
+| `creds_missing` | `CORTI_BEARER` or `CORTI_BASE_URL` unset in the environment and not readable from the `~/.env` block (`missing` names which); nothing written |
 | `base_url_invalid` | `CORTI_BASE_URL` is not `https://ai.<env>.corti.app/v1`; nothing written |
 | `node_missing`, `node_too_old`, `curl_missing` | a hard dependency is absent; nothing written |
 | `root_refused` | run as root (would leave root-owned state); `CORTI_ALLOW_ROOT=1` overrides |
