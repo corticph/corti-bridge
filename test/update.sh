@@ -344,7 +344,7 @@ check "doctor reports up to date after a pull" \
 check "doctor completes its report when up to date" \
     "$(sh "$BRIDGE" doctor | grep -c '^Summary:')" "1"
 check "doctor writes nothing to stderr" \
-    "$(sh "$BRIDGE" doctor 2>&1 >/dev/null | wc -l | tr -d ' ')" "0"
+    "$({ sh "$BRIDGE" doctor >/dev/null; } 2>&1 | wc -l | tr -d ' ')" "0"
 git -C "$CLONE" checkout -q wip
 check "doctor completes its report on a feature branch" \
     "$(sh "$BRIDGE" doctor | grep -c '^Summary:')" "1"
