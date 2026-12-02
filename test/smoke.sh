@@ -435,7 +435,8 @@ else
 
   # A fixed, credential-free environment: nothing may leak in from the developer's shell.
   _pk_env() {
-    env -u CORTI_BEARER -u CORTI_BASE_URL -u CORTI_PROXY_DIR -u CC_PROXY_DIR \
+    env -u CORTI_BEARER -u CORTI_BASE_URL -u CORTI_PROXY_DIR -u CC_PROXY_DIR -u ANTHROPIC_DEFAULT_OPUS_MODEL \
+      -u ANTHROPIC_DEFAULT_SONNET_MODEL -u ANTHROPIC_DEFAULT_HAIKU_MODEL -u ANTHROPIC_DEFAULT_FABLE_MODEL \
       HOME="$_pk/home" SHELL=/bin/zsh CORTI_PROXY_CONFIG_DIR="$_pk/home/.corti-bridge" \
       CORTI_PROXY_BIN_DIR="$_pk/bin" CORTI_PORT=45933 CORTI_NO_UPDATE_CHECK=1 NO_COLOR=1 "$@"
   }
@@ -663,7 +664,8 @@ EOF
   check "pkg: a plain launch reads the block" "$(_pk_cred "$B" </dev/null 2>&1 | grep -c 'CORTI_BASE_URL must look like' || :)" "1"
   _pk_dotenv ''
   mv "$_pk_mf" "$_pk/m.aside"
-  _pk_out="$(_pk_cred "$B" </dev/null 2>&1)" && _pk_rc=0 || _pk_rc=$?
+  # NO_MANAGE: a regressed guard must never start a gateway that calls Corti with the fixture bearer.
+  _pk_out="$(_pk_cred CORTI_NO_MANAGE_GATEWAY=1 "$B" </dev/null 2>&1)" && _pk_rc=0 || _pk_rc=$?
   check "pkg: a launch without a tier mapping refuses" "$_pk_rc:$(printf '%s' "$_pk_out" | grep -c 'no Corti model mapping')" "1:1"
   check "pkg: --version works without a tier mapping" "$(_pk_cred "$B" --version 2>/dev/null)" "9.9.9-smoke"
   mv "$_pk/m.aside" "$_pk_mf"

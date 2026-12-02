@@ -35,7 +35,7 @@ const ADAPTIVE = { type: "adaptive" };
 // so every fixture that must reach the advisor carries one.
 const ANYTOOL = () => ({ name: "run_bash", description: "Run a bash command", input_schema: { type: "object" } });
 
-// Without catalog levels no level is guessed: corti-s1-mini 400s on "high", the old fallback.
+// Without catalog levels no level is guessed: corti-s1-mini 400s on "high".
 check("unknown levels: mini adaptive sends no effort", await effort("corti-s1-mini", ADAPTIVE), undefined);
 check("unknown levels: a picked effort is not guessed either", await effortCfg("corti-s1-mini", ADAPTIVE, { effort: "max" }), undefined);
 

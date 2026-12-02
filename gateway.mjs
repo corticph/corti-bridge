@@ -441,7 +441,7 @@ function countTokens(body) {
 let imageModels = null;
 let imageModelsLoading = null;
 /** model id → catalog `effort.levels` ([] when the model takes no effort), from the same fetch.
- *  null while unknown: translateRequest then falls back to the {high, max} collapse. */
+ *  null while unknown: translateRequest then sends no effort level. */
 let catalogEffortLevels = null;
 let catalogFailedAt = 0;
 const CATALOG_RETRY_MS = 60_000;
@@ -457,9 +457,11 @@ async function effortLevelsLookup() {
 
 function fetchCatalog() {
   if (imageModelsLoading) return imageModelsLoading;
+  let logged = false;
   const failed = (why) => {
     // Once per fetch: a timeout's destroy() re-fires the error handler.
-    if (imageModelsLoading) console.error(`corti-proxy: GET /models failed (${why}); effort levels unknown until a retry, at most once a minute`);
+    if (!logged) console.error(`corti-proxy: GET /models failed (${why}); effort levels unknown until a retry`);
+    logged = true;
     imageModels = null; imageModelsLoading = null; catalogFailedAt = Date.now();
   };
   imageModelsLoading = new Promise((resolve) => {
@@ -483,7 +485,7 @@ function fetchCatalog() {
             for (const m of list.data) {
               if (!m || typeof m.id !== "string") continue;
               if (m.capabilities?.image_input === true) sighted.add(m.id);
-              // A model without an effort object stays unknown (fallback), never "takes no effort".
+              // A model without an effort object stays unknown, never "takes no effort".
               if (m.effort?.supported === false) levels.set(m.id, []);
               else if (Array.isArray(m.effort?.levels)) levels.set(m.id, m.effort.levels);
             }
