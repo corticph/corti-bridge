@@ -35,28 +35,9 @@ const ADAPTIVE = { type: "adaptive" };
 // so every fixture that must reach the advisor carries one.
 const ANYTOOL = () => ({ name: "run_bash", description: "Run a bash command", input_schema: { type: "object" } });
 
-// Without catalog levels (no effortLevels lookup) the picker six levels collapse onto {high, max};
-// budget mapping routes through the same collapse, so medium/low never reach upstream.
-for (const m of ["corti-s1", "corti-s1-mini", "corti-s1-ultra-beta", "corti-s1-ultra-instant-beta"]) {
-  check(`${m}: adaptive (no effort) defaults to high`, await effort(m, ADAPTIVE), "high");
-  check(`${m}: mid budget collapses to high`, await effort(m, ENABLED(8000)), "high");
-  check(`${m}: low budget collapses to high`, await effort(m, ENABLED(1000)), "high");
-  check(`${m}: high budget is high`, await effort(m, ENABLED(32000)), "high");
-}
-
-// output_config.effort (the picker) maps the six levels onto Corti two, with thinking adaptive.
-for (const lvl of ["low", "medium", "high"]) {
-  const got = await effortCfg("corti-s1", ADAPTIVE, { effort: lvl });
-  check(`output_config.effort=${lvl} → high`, got, "high");
-}
-for (const lvl of ["xhigh", "max", "ultracode"]) {
-  const got = await effortCfg("corti-s1", ADAPTIVE, { effort: lvl });
-  check(`output_config.effort=${lvl} → max`, got, "max");
-}
-
-// output_config.effort (the picker) wins over a conflicting thinking.enabled budget.
-const pickerWins = await effortCfg("corti-s1", ENABLED(1000), { effort: "max" });
-check("output_config.effort overrides budget mapping", pickerWins, "max");
+// Without catalog levels no level is guessed: corti-s1-mini 400s on "high", the old fallback.
+check("unknown levels: mini adaptive sends no effort", await effort("corti-s1-mini", ADAPTIVE), undefined);
+check("unknown levels: a picked effort is not guessed either", await effortCfg("corti-s1-mini", ADAPTIVE, { effort: "max" }), undefined);
 
 // Non-reasoning guard: no thinking block → no reasoning_effort, even with output_config.effort.
 const noThinking = (await translateRequest({
@@ -65,7 +46,7 @@ const noThinking = (await translateRequest({
 })).request.reasoning_effort;
 check("no thinking block omits reasoning_effort (non-reasoning guard)", noThinking, undefined);
 
-// Catalog effort levels: nearest listed level, ties up; [] omits; unknown keeps the high/max collapse.
+// Catalog effort levels: nearest listed level, ties up; [] and unknown omit.
 const S1 = ["low", "high", "max"];
 const MINI = ["low", "medium", "xhigh"];
 for (const [req, levels, want] of [
@@ -73,7 +54,7 @@ for (const [req, levels, want] of [
   ["low", MINI, "low"], ["medium", MINI, "medium"], ["high", MINI, "xhigh"], ["xhigh", MINI, "xhigh"], ["max", MINI, "xhigh"],
   ["high", ["low"], "low"], ["low", ["max"], "max"],
   ["high", [], undefined], ["high", ["minimal"], undefined],
-  ["low", undefined, "high"], ["xhigh", undefined, "max"], ["bogus", S1, undefined],
+  ["low", undefined, undefined], ["xhigh", undefined, undefined], ["bogus", S1, undefined],
 ]) check(`resolveEffort(${req}, ${levels ? levels.join("/") || "none" : "unknown"}) = ${want}`, resolveEffort(req, levels), want);
 
 const levelsOf = (map) => (id) => map[id];
@@ -85,7 +66,8 @@ check("levels: mini picker medium is sent as medium", await viaLevels("corti-s1-
 check("levels: s1 picker low is honoured", await viaLevels("corti-s1", ADAPTIVE, { effort: "low" }), "low");
 check("levels: s1 low budget maps to low", await viaLevels("corti-s1", ENABLED(1000)), "low");
 check("levels: no-effort model omits reasoning_effort", await viaLevels("corti-s1-instant", ADAPTIVE, { effort: "max" }), undefined);
-check("levels: model absent from catalog keeps the collapse", await viaLevels("corti-s1-ultra-beta", ADAPTIVE, { effort: "low" }), "high");
+check("levels: model absent from catalog sends no effort", await viaLevels("corti-s1-ultra-beta", ADAPTIVE, { effort: "low" }), undefined);
+check("levels: the picker wins over a conflicting budget", await viaLevels("corti-s1", ENABLED(1000), { effort: "max" }), "max");
 check("levels: advisor high on mini resolves to xhigh", await viaLevels("corti-s1-mini", ADAPTIVE, undefined, { advisorEffort: "high" }), "xhigh");
 check("levels: advisor max on s1 stays max", await viaLevels("corti-s1", ADAPTIVE, undefined, { advisorEffort: "max" }), "max");
 const traced = await translateRequest({ model: "corti-s1-mini", max_tokens: 16, thinking: ADAPTIVE, messages: [{ role: "user", content: "hi" }] },
@@ -96,6 +78,7 @@ const tb = async (model, extra, opts) => (await translateRequest({ model, max_to
   { effortLevels: levelsOf({ "corti-s1": S1, "corti-s1-instant": [] }), ...opts })).request.thinking_token_budget;
 check("advisor budget: set on the advisor child", await tb("corti-s1", {}, { advisorEffort: "high", advisorThinkingBudget: 8192 }), 8192);
 check("advisor budget: absent on an ordinary request", await tb("corti-s1", {}, {}), undefined);
+check("advisor budget: still capped while the levels are unknown", await tb("corti-s1-ultra-beta", {}, { advisorEffort: "high", advisorThinkingBudget: 8192 }), 8192);
 check("advisor budget: never sent to a model that takes no effort", await tb("corti-s1-instant", {}, { advisorEffort: "high", advisorThinkingBudget: 8192 }), undefined);
 check("advisor budget: a smaller client budget stands", await tb("corti-s1", { thinking: ENABLED(4000) }, { advisorEffort: "high", advisorThinkingBudget: 8192 }), 4000);
 check("advisor budget: leaves room for the answer under max_tokens", await tb("corti-s1", { max_tokens: 6000 }, { advisorEffort: "high", advisorThinkingBudget: 8192 }), 4976);
@@ -837,14 +820,14 @@ check("advisor C6 advisor-side: prior error surfaces as unavailable note",
 
 // Block I — C2: advisorEffort overrides reasoning_effort (the advisor child reasons at high).
 // The gateway passes advisorEffort for the advisor child.
-const noThink = await translateRequest({ model: "corti-s1", max_tokens: 16, messages: [{ role: "user", content: "hi" }] }, { advisorEffort: "high" });
+const noThink = await translateRequest({ model: "corti-s1", max_tokens: 16, messages: [{ role: "user", content: "hi" }] }, { advisorEffort: "high", effortLevels: levelsOf({ "corti-s1": S1 }) });
 check("advisor C2: advisorEffort=high overrides even with no thinking block", noThink.request.reasoning_effort, "high");
-const adaptiveMed = await translateRequest({ model: "corti-s1", max_tokens: 16, thinking: { type: "adaptive" }, messages: [{ role: "user", content: "hi" }] }, { advisorEffort: "high" });
+const adaptiveMed = await translateRequest({ model: "corti-s1", max_tokens: 16, thinking: { type: "adaptive" }, messages: [{ role: "user", content: "hi" }] }, { advisorEffort: "high", effortLevels: levelsOf({ "corti-s1": S1 }) });
 check("advisor C2: advisorEffort=high overrides adaptive effort", adaptiveMed.request.reasoning_effort, "high");
-const budgetLow = await translateRequest({ model: "corti-s1", max_tokens: 16, thinking: { type: "enabled", budget_tokens: 1024 }, messages: [{ role: "user", content: "hi" }] }, { advisorEffort: "high" });
+const budgetLow = await translateRequest({ model: "corti-s1", max_tokens: 16, thinking: { type: "enabled", budget_tokens: 1024 }, messages: [{ role: "user", content: "hi" }] }, { advisorEffort: "high", effortLevels: levelsOf({ "corti-s1": S1 }) });
 check("advisor C2: advisorEffort=high overrides low budget mapping", budgetLow.request.reasoning_effort, "high");
 // Without advisorEffort, adaptive resolves to the high default (regression guard).
-const noOverride = await translateRequest({ model: "corti-s1", max_tokens: 16, thinking: { type: "adaptive" }, messages: [{ role: "user", content: "hi" }] });
+const noOverride = await translateRequest({ model: "corti-s1", max_tokens: 16, thinking: { type: "adaptive" }, messages: [{ role: "user", content: "hi" }] }, { effortLevels: levelsOf({ "corti-s1": S1 }) });
 check("advisor C2: no advisorEffort leaves adaptive at high default", noOverride.request.reasoning_effort, "high");
 // CORTI_ADVISOR_EFFORT overrides the default — read at call time by the gateway (not tested here
 // at the translate level, which only honors the explicit opt).

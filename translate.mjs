@@ -160,13 +160,14 @@ const normEffort = (e) => {
  * Levels differ per model (corti-s1: low/high/max; corti-s1-mini: low/medium/xhigh), and a level
  * the model does not list 400s. The nearest listed level wins, ties going up: a request is never
  * silently given less depth than the next level would give it.
- *   levels undefined → catalog unknown: the {high, max} collapse that corti-s1 always accepted.
+ *   levels undefined → catalog unknown: undefined, so the model reasons at its own default (a
+ *                      guessed level 400s on a model that does not list it).
  *   levels []        → the model takes no effort: undefined, so the field is omitted.
  */
 export function resolveEffort(requested, levels) {
   const want = normEffort(requested);
   if (!want) return undefined;
-  if (!Array.isArray(levels)) return EFFORT_ORDER.indexOf(want) <= EFFORT_ORDER.indexOf("high") ? "high" : "max";
+  if (!Array.isArray(levels)) return undefined;
   const ranked = levels.map(normEffort).filter(Boolean);
   if (!ranked.length) return undefined;
   const w = EFFORT_ORDER.indexOf(want);
@@ -1421,6 +1422,7 @@ export async function translateRequest(body, opts) {
   const th = body.thinking;
   let requestedEffort;
   let effortTrace;
+  let reasoning = false;
   if (th && typeof th === "object") {
     // output_config.effort (the picker) wins over the legacy budget mapping; adaptive enables only.
     const budgetEffort =
@@ -1438,12 +1440,14 @@ export async function translateRequest(body, opts) {
     const levels = typeof opts?.effortLevels === "function" ? opts.effortLevels(req.model) : undefined;
     const sent = resolveEffort(requestedEffort, levels);
     if (sent !== undefined) req.reasoning_effort = sent;
+    // Unknown levels send no effort, but the model still reasons at its default.
+    reasoning = sent !== undefined || !Array.isArray(levels);
     effortTrace = { requested: requestedEffort, sent, levels };
   }
   // The advisor child's thinking is capped so it always reaches its answer: uncapped, a hard
   // consult thinks to max_tokens with no text, and Claude Code then restarts it from zero.
   // Only on a reasoning request, and never at or above max_tokens (room is left for the answer).
-  if (opts?.advisorThinkingBudget > 0 && req.reasoning_effort !== undefined) {
+  if (opts?.advisorThinkingBudget > 0 && reasoning) {
     const room = req.max_tokens - 1024;
     const budget = Math.min(opts.advisorThinkingBudget, req.thinking_token_budget ?? Infinity, room);
     if (budget > 0) req.thinking_token_budget = budget;

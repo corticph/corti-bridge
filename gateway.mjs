@@ -457,7 +457,11 @@ async function effortLevelsLookup() {
 
 function fetchCatalog() {
   if (imageModelsLoading) return imageModelsLoading;
-  const failed = () => { imageModels = null; imageModelsLoading = null; catalogFailedAt = Date.now(); };
+  const failed = (why) => {
+    // Once per fetch: a timeout's destroy() re-fires the error handler.
+    if (imageModelsLoading) console.error(`corti-proxy: GET /models failed (${why}); effort levels unknown until a retry, at most once a minute`);
+    imageModels = null; imageModelsLoading = null; catalogFailedAt = Date.now();
+  };
   imageModelsLoading = new Promise((resolve) => {
     const proxyReq = https.request(
       new URL(`${UPSTREAM_OPENAI}/models${EXPERIMENTAL ? "?experimental=true" : ""}`),
@@ -470,10 +474,10 @@ function fetchCatalog() {
          *  outage self-heals on the next image request. */
         upstream.on("end", () => {
           try {
-            if (upstream.statusCode !== 200) { failed(); return resolve(); }
+            if (upstream.statusCode !== 200) { failed(`HTTP ${upstream.statusCode}`); return resolve(); }
             const list = JSON.parse(Buffer.concat(chunks).toString());
             // Corti has answered 200 with an empty list transiently; cached, it would last the process.
-            if (!Array.isArray(list?.data) || !list.data.length) { failed(); return resolve(); }
+            if (!Array.isArray(list?.data) || !list.data.length) { failed("empty list"); return resolve(); }
             const sighted = new Set();
             const levels = new Map();
             for (const m of list.data) {
@@ -486,7 +490,7 @@ function fetchCatalog() {
             imageModels = sighted;
             catalogEffortLevels = levels;
           } catch {
-            failed();
+            failed("unreadable body");
             return resolve();
           }
           imageModelsLoading = null;
@@ -494,13 +498,13 @@ function fetchCatalog() {
         });
       },
     );
-    proxyReq.on("error", () => { failed(); resolve(); });
+    proxyReq.on("error", (err) => { failed(err.code || err.message); resolve(); });
     /** A TCP hang (connection accepted, no response) parks imageModelsLoading forever; every
      *  image request joins the same pending promise with no fallback. Timeout mirrors the error
      *  handler so a hung /models self-heals. destroy() re-fires that error handler — both set the
      *  same null state, so the double-resolve is harmless; keep them aligned if either changes. */
     proxyReq.setTimeout(30_000, () => {
-      failed(); resolve(); proxyReq.destroy();
+      failed("timeout"); resolve(); proxyReq.destroy();
     });
     proxyReq.end();
   });
