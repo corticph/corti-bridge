@@ -579,17 +579,19 @@ EOF
 
   # --catalog ranks only the caller's models; STUB_CURL=000 proves /models is never fetched.
   _pk_pf="$_pk/home/.corti-bridge/profile.env"
-  printf 'CLAUDE_CONFIG_DIR="%s"\n' "$_pk/custom-profile" >"$_pk_pf"
   _pk_tiers() { for _t in OPUS SONNET HAIKU; do printf '%s ' "$(models_env_get "$_pk_mf" "ANTHROPIC_DEFAULT_${_t}_MODEL")"; done; }
   printf '{"data":[{"id":"corti-s1-mini","max_input_tokens":262144},{"id":"corti-s1-mini-instant","max_input_tokens":262144}]}' >"$_pk/cat-a.json"
+  rm -rf "$_pk/home/.corti-bridge"
   _pk_out="$(_pk_setup 000 --catalog "$_pk/cat-a.json")" && _pk_rc=0 || _pk_rc=$?
-  check "pkg: setup --catalog ok without a fetch" "$_pk_rc:$(printf '%s' "$_pk_out" | _pk_field models_written)" "0:true"
+  check "pkg: setup --catalog on a first run, without a fetch" \
+    "$_pk_rc:$(printf '%s' "$_pk_out" | _pk_field models_written):$(printf '%s' "$_pk_out" | _pk_field profile_written)" "0:true:true"
   check "pkg: setup --catalog ranks only its models" "$(_pk_tiers)" "corti-s1-mini corti-s1-mini corti-s1-mini-instant "
+  printf 'CLAUDE_CONFIG_DIR="%s"\n' "$_pk/custom-profile" >"$_pk_pf"
   printf '{"data":[{"id":"corti-s1","max_input_tokens":1048576},{"id":"corti-s1-mini-instant","max_input_tokens":262144}]}' >"$_pk/cat-b.json"
   # A pin survives when the new catalog holds its model (sonnet), and re-ranks when it doesn't (opus).
   sed 's/^ANTHROPIC_DEFAULT_SONNET_MODEL=.*/ANTHROPIC_DEFAULT_SONNET_MODEL="corti-s1-mini-instant"/' "$_pk_mf" >"$_pk/m.tmp"
   { cat "$_pk/m.tmp"; printf 'ANTHROPIC_DEFAULT_SONNET_MODEL_PIN="1"\nANTHROPIC_DEFAULT_OPUS_MODEL_PIN="1"\n'; } >"$_pk_mf"
-  _pk_out="$(_pk_setup 000 --catalog="$_pk/cat-b.json")" || :
+  _pk_out="$(_pk_setup 000 --catalog "$_pk/cat-b.json")" || :
   check "pkg: setup --catalog keeps only the pins it still holds" \
     "$(_pk_tiers)$(grep '_PIN=' "$_pk_mf" | tr '\n' ' ')" \
     'corti-s1 corti-s1-mini-instant corti-s1-mini-instant ANTHROPIC_DEFAULT_SONNET_MODEL_PIN="1" '
@@ -607,20 +609,28 @@ EOF
   _pk_setup 000 --catalog "$_pk/cat-u.json" >/dev/null || :
   check "pkg: setup --catalog drops a pinned fable that repeats opus" \
     "$(models_env_get "$_pk_mf" ANTHROPIC_DEFAULT_OPUS_MODEL):$(grep -c '^ANTHROPIC_DEFAULT_FABLE' "$_pk_mf" || :)" "corti-s1-ultra:0"
+  printf 'ANTHROPIC_DEFAULT_FABLE_MODEL="corti-s1-ultra"\nANTHROPIC_DEFAULT_FABLE_MODEL_PIN="1"\n' >>"$_pk_mf"
+  printf '{"data":[{"id":"corti-s1-ultra","max_input_tokens":1048576},{"id":"corti-s1","max_input_tokens":1048576}]}' >"$_pk/cat-u2.json"
+  _pk_setup 000 --catalog "$_pk/cat-u2.json" >/dev/null || :
+  check "pkg: setup --catalog keeps a pinned fable that is not opus" \
+    "$(models_env_get "$_pk_mf" ANTHROPIC_DEFAULT_FABLE_MODEL):$(models_env_get "$_pk_mf" ANTHROPIC_DEFAULT_FABLE_MODEL_PIN)" "corti-s1-ultra:1"
   _pk_setup 000 --catalog "$_pk/cat-b.json" >/dev/null || :
   cp "$_pk_mf" "$_pk/models.cat"
   cp "$_pk_pf" "$_pk/profile.cat"
   printf '{"data":[{"id":"corti-s1"' >"$_pk/cat-bad.json"
-  printf '{"data":[{"id":"corti-s1-embedding","max_input_tokens":16384},{"id":"x\\"$(touch %s)","max_input_tokens":262144}]}' \
-    "$_pk/pwned" >"$_pk/cat-none.json"
+  printf '{"data":[{"id":"corti-s1-embedding","max_input_tokens":16384}]}' >"$_pk/cat-none.json"
   for _pk_c in "$_pk/cat-bad.json" "$_pk/cat-none.json" "$_pk/cat-missing.json"; do
     _pk_out="$(_pk_setup ok --catalog "$_pk_c")" && _pk_rc=0 || _pk_rc=$?
     check "pkg: setup --catalog $(basename "$_pk_c") reason" "$_pk_rc:$(printf '%s' "$_pk_out" | _pk_field reason)" '1:"catalog_invalid"'
   done
   cmp -s "$_pk/models.cat" "$_pk_mf" && cmp -s "$_pk/profile.cat" "$_pk_pf" && _pk_same=yes || _pk_same=no
   check "pkg: setup with a bad catalog changes nothing" "$_pk_same" "yes"
+  printf '{"data":[{"id":"corti-s1","max_input_tokens":1048576},{"id":"x\\"$(touch %s)","max_input_tokens":262144}]}' \
+    "$_pk/pwned" >"$_pk/cat-inj.json"
+  _pk_out="$(_pk_setup 000 --catalog "$_pk/cat-inj.json")" || :
   [ -e "$_pk/pwned" ] && _pk_sd=yes || _pk_sd=no
-  check "pkg: a catalog id never runs as shell" "$_pk_sd" "no"
+  check "pkg: a catalog id with shell characters is skipped, never run" \
+    "$(printf '%s' "$_pk_out" | _pk_field ok):$_pk_sd:$(grep -c '"x' "$_pk_mf" || :)" "true:no:0"
   mv "$_pk/home/.corti-bridge" "$_pk/state.keep"
   _pk_setup ok --catalog "$_pk/cat-bad.json" >/dev/null || :
   [ -e "$_pk/home/.corti-bridge" ] && _pk_sd=yes || _pk_sd=no
@@ -633,32 +643,30 @@ EOF
   check "pkg: setup --catalog never takes a flag as its file" "$(printf '%s' "$_pk_out" | _pk_field reason)" '"usage"'
   cp "$_pk/models.good" "$_pk_mf"
 
-  # ~/.env fallback: only the last complete corti-cli block counts, values verbatim after the first =.
-  # $1 = marker suffix ("" or " v2"), also on the end marker when $2 is set; the bearer's 9 chars
-  # prove the split and the kept space.
+  # The bearer's 9 chars prove the split at the first `=` and the kept space.
   _pk_dotenv() {
-    printf 'CORTI_BEARER=outside\n# >>> corti-cli%s >>>\nCORTI_BEARER=env=bl ck\nCORTI_BASE_URL=https://ai.eu.corti.app/v1\n# <<< corti-cli%s <<<\nFOO=1\n' \
-      "$1" "${2:+$1}" >"$_pk/home/.env"
+    printf 'CORTI_BEARER=outside\n# >>> corti-cli%s >>>\nCORTI_BEARER=env=bl ck\nCORTI_BASE_URL=%s\n# <<< corti-cli <<<\nFOO=1\n' \
+      "$1" "${2:-https://ai.eu.corti.app/v1}" >"$_pk/home/.env"
   }
   _pk_cred() { _pk_env PATH="$_pk/stubs:$PATH" STUB_CATALOG="$_pk_cat" "$@"; }
-  _pk_docline() { _pk_cred "$@" "$B" doctor 2>/dev/null | grep '^\[[A-Z]*\] *CORTI_BEARER' || :; }
+  _pk_doc() { _pk_cred "$@" "$B" doctor 2>&1 || :; }
   _pk_dotenv ''
   _pk_out="$(_pk_cred "$B" setup --json </dev/null 2>"$_pk/err")" && _pk_rc=0 || _pk_rc=$?
-  check "pkg: creds from an unversioned ~/.env block" "$_pk_rc:$(printf '%s' "$_pk_out" | _pk_field creds)" "0:true"
-  check "pkg: doctor names the v1 block" "$(_pk_docline)" "[OK]   CORTI_BEARER     set (9 chars, source: ~/.env block (v1)) - not validated against Corti"
-  check "pkg: block bearer never printed" "$(grep -c 'bl ck' "$_pk/err" || :)" "0"
-  _pk_dotenv ' v2' end
-  check "pkg: doctor names the v2 block" "$(_pk_docline | grep -c 'source: ~/.env block (v2)')" "1"
+  check "pkg: creds from the ~/.env block" "$_pk_rc:$(printf '%s' "$_pk_out" | _pk_field creds)" "0:true"
+  check "pkg: doctor names the block" "$(_pk_doc | grep -c '(9 chars, source: ~/.env block)')" "1"
+  check "pkg: block bearer never printed" "$({ _pk_doc; printf '%s' "$_pk_out"; cat "$_pk/err"; } | grep -c 'bl ck' || :)" "0"
   check "pkg: shell credentials win over the block" \
-    "$(_pk_docline CORTI_BEARER=shell CORTI_BASE_URL=https://ai.eu.corti.app/v1 | grep -c '(5 chars, source: shell)')" "1"
+    "$(_pk_doc CORTI_BEARER=shell CORTI_BASE_URL=https://ai.eu.corti.app/v1 | grep -c '(5 chars, source: shell)')" "1"
   _pk_out="$(_pk_cred CORTI_BASE_URL=https://ai.eu.corti.app/v1 "$B" setup --json </dev/null 2>/dev/null)" || :
   check "pkg: a half-set shell never borrows the block" "$(printf '%s' "$_pk_out" | _pk_field missing)" '["CORTI_BEARER"]'
-  _pk_dotenv ' v3'
+  _pk_dotenv '' http://example.com
+  check "pkg: a plain launch reads the block" "$(_pk_cred "$B" </dev/null 2>&1 | grep -c 'CORTI_BASE_URL must look like' || :)" "1"
+  _pk_dotenv ' v2'
   _pk_out="$(_pk_cred "$B" setup --json </dev/null 2>/dev/null)" || :
-  check "pkg: a newer block major counts as absent" "$(printf '%s' "$_pk_out" | _pk_field reason)" '"creds_missing"'
-  check "pkg: doctor names the unreadable block" "$(_pk_docline | grep -c 'v3 is newer than this corti-bridge reads')" "1"
-  _pk_dotenv ' v99999999999999999999'
-  check "pkg: an oversized block major counts as absent" "$(_pk_docline | grep -c 'source: none')" "1"
+  check "pkg: a marker with a version suffix is not a block" "$(printf '%s' "$_pk_out" | _pk_field reason)" '"creds_missing"'
+  printf '# >>> corti-cli >>>\nCORTI_BEARER=b\nCORTI_BASE_URL=https://ai.eu.corti.app/v1\n' >"$_pk/home/.env"
+  _pk_out="$(_pk_cred "$B" setup --json </dev/null 2>/dev/null)" || :
+  check "pkg: an unterminated block is not a block" "$(printf '%s' "$_pk_out" | _pk_field reason)" '"creds_missing"'
   rm -f "$_pk/home/.env"
 
   # A kept profile.env a launch can't load is never reported ready either.
@@ -850,12 +858,12 @@ FAILED=$((FAILED + $(printf '%s\n' "$_rc_out" | grep -c '^FAIL' || :)))
 [ -n "$(printf '%s\n' "$_rc_out" | grep '^ok')" ] || fail "release: the config tests did not run"
 
 # --- Clone mode without setup.sh: the wrapper finds its own tree ---
-check "clone: bin/corti-bridge --version" "$(env -u CORTI_PROXY_DIR -u CC_PROXY_DIR sh "$REPO/bin/corti-bridge" --version 2>/dev/null)" \
+check "clone: bin/corti-bridge --version" "$(env -u CORTI_PROXY_DIR -u CC_PROXY_DIR HOME="$SCRATCH" sh "$REPO/bin/corti-bridge" --version 2>/dev/null)" \
   "$(sed -n 's/^  "version": "\(.*\)",$/\1/p' "$REPO/package.json")"
 _cl_tmp="$(mktemp -d)"
 sed 's/"version": "[^"]*"/"version": "9.9.9"/' "$REPO/package.json" >"$_cl_tmp/package.json"
 touch "$_cl_tmp/gateway.mjs"
-check "clone: CORTI_PROXY_DIR beats self-resolution" "$(CORTI_PROXY_DIR="$_cl_tmp" sh "$REPO/bin/corti-bridge" --version 2>/dev/null)" "9.9.9"
+check "clone: CORTI_PROXY_DIR beats self-resolution" "$(HOME="$SCRATCH" CORTI_PROXY_DIR="$_cl_tmp" sh "$REPO/bin/corti-bridge" --version 2>/dev/null)" "9.9.9"
 rm -rf "$_cl_tmp"
 
 # --- Install mode: only a tree without setup.sh is the npm package ---

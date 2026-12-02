@@ -324,29 +324,6 @@ migrate_notice() {
     { mkdir -p "$CORTI_DIR" && printf "" > "$CORTI_DIR/migrate.noticed"; } 2>/dev/null || true
 }
 
-# Newest ~/.env block major this wrapper reads; an unversioned `# >>> corti-cli >>>` is v1.
-CREDS_BLOCK_MAJOR=2
-
-# $1 = field: the value of the last complete corti-cli block in ~/.env (`major` = its version).
-# Values are taken verbatim after the first `=`, as corti-cli's rc loader exports them.
-creds_block_get() {
-    awk -v want="$1" '
-        /^# >>> corti-cli( v[1-9][0-9]*)? >>>$/ {
-            inb = 1; v = 1; b = ""; u = ""
-            if (match($0, / v[0-9]+ /)) v = substr($0, RSTART + 2, RLENGTH - 3)
-            next
-        }
-        inb && /^# <<< corti-cli( v[1-9][0-9]*)? <<<$/ { inb = 0; found = 1; fv = v; fb = b; fu = u; next }
-        inb && /^CORTI_BEARER=/ { b = substr($0, 14) }
-        inb && /^CORTI_BASE_URL=/ { u = substr($0, 16) }
-        END {
-            if (!found) exit
-            if (want == "major") printf "%s", fv
-            else if (want == "CORTI_BEARER") printf "%s", fb
-            else if (want == "CORTI_BASE_URL") printf "%s", fu
-        }' "$HOME/.env" 2>/dev/null || true
-}
-
 # Only when the shell sets neither credential does corti-cli's ~/.env block fill both, so a shell
 # override never pairs with the block's other half. Parsed, never sourced; the source is for doctor.
 creds_load() {
@@ -356,22 +333,23 @@ creds_load() {
         return 0
     fi
     [ -f "$HOME/.env" ] || return 0
-    _cl_major="$(creds_block_get major)"
-    case "$_cl_major" in '' | *[!0-9]*) return 0 ;; esac
-    # A length check first: dash's test can't compare a 20-digit number and would read it as supported.
-    if [ "${#_cl_major}" -gt 3 ] || [ "$_cl_major" -gt "$CREDS_BLOCK_MAJOR" ]; then
-        CORTI_CREDS_SOURCE="env-block-v$_cl_major-unsupported"
-        return 0
-    fi
-    _cl_bearer="$(creds_block_get CORTI_BEARER)"
-    _cl_url="$(creds_block_get CORTI_BASE_URL)"
-    if [ -n "$_cl_bearer" ] && [ -n "$_cl_url" ]; then
-        CORTI_BEARER="$_cl_bearer"
-        CORTI_BASE_URL="$_cl_url"
+    # One pass, so the pair comes from one read. The markers are a frozen contract with corti-cli:
+    # values are verbatim after the first `=`, from the last complete block, which must hold both.
+    _cl_pair="$(awk '
+        $0 == "# >>> corti-cli >>>" { inb = 1; b = ""; u = ""; next }
+        inb && $0 == "# <<< corti-cli <<<" { inb = 0; fb = b; fu = u; next }
+        inb && /^CORTI_BEARER=/ { b = substr($0, 14) }
+        inb && /^CORTI_BASE_URL=/ { u = substr($0, 16) }
+        END { if (fb != "" && fu != "") printf "%s\n%s", fu, fb }' "$HOME/.env" 2>/dev/null || true)"
+    if [ -n "$_cl_pair" ]; then
+        CORTI_BASE_URL="${_cl_pair%%
+*}"
+        CORTI_BEARER="${_cl_pair#*
+}"
         export CORTI_BEARER CORTI_BASE_URL
-        CORTI_CREDS_SOURCE="env-block-v$_cl_major"
+        CORTI_CREDS_SOURCE='~/.env block'
     fi
-    unset _cl_major _cl_bearer _cl_url
+    unset _cl_pair
 }
 creds_load
 
@@ -476,7 +454,7 @@ case "${1:-}" in
         ;;
     setup)
         # Configure only: an npm install has no wrapper to copy and no PATH to edit, and a caller
-        # like corti-cli runs this headless right after installing. Creds come from the env.
+        # like corti-cli runs this headless right after installing.
         _cc_missing=''
         for _cc_lib in ui preflight models profile configure; do
             [ -f "$PROXY_DIR/lib/$_cc_lib.sh" ] || _cc_missing="$_cc_missing $_cc_lib.sh"
@@ -582,7 +560,7 @@ corti-bridge — Claude Code on Corti models.
 Usage: corti-bridge [--anthropic] [args passed to claude]
        corti-bridge --stop
        corti-bridge --version
-       corti-bridge setup [--yes] [--json] [--fresh] [--experimental]
+       corti-bridge setup [--yes] [--json] [--fresh] [--experimental] [--catalog <file>]
        corti-bridge restart
        corti-bridge doctor [--deep]
        corti-bridge models [--experimental] [--reset]

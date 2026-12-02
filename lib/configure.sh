@@ -224,10 +224,11 @@ Usage: corti-bridge setup [--yes] [--json] [--fresh] [--experimental] [--catalog
                   stays on stderr
   --fresh         Re-detect models from Corti and re-ask the profile choice, starting
                   from scratch: no pinned tier is kept
-  --experimental  Include beta models when detecting (first run, or with --fresh)
-  --catalog FILE  Rank only the models in FILE (a GET /models response body) instead of
-                  fetching /models; keeps an existing profile, and re-ranks every tier
-                  but one pinned to a model in FILE (with --fresh, every tier)
+  --experimental  Include beta models when detecting (first run, --fresh or --catalog)
+  --catalog <file>
+                  Rank only the models in <file> (a GET /models response body) instead
+                  of fetching /models; keeps an existing profile, and re-ranks every tier
+                  but one pinned to a model in <file> (with --fresh, every tier)
 
 Never edits PATH or shell startup files. Re-running without --fresh keeps the existing
 profile and model mapping; pick models per tier with: corti-bridge models
@@ -284,7 +285,6 @@ configure_run_verb() {
         _cf_fresh=1
         ;;
       # Re-ranks models only: the caller chose models, not a profile, so profile.env is kept.
-      --catalog=?*) _cf_catalog_file="${_cf_arg#--catalog=}"; CC_DETECT_MODELS=1 ;;
       --catalog)
         if [ $# -gt 0 ] && [ -n "$1" ] && case "$1" in --*) false ;; esac; then
           _cf_catalog_file="$1"
@@ -312,7 +312,7 @@ configure_run_verb() {
     esac
   done
   export CC_ASSUME_YES
-  # A catalog re-rank keeps the pins it still holds; --fresh drops every pin, as it always has.
+  # --fresh drops every pin, with or without a catalog.
   [ -z "$_cf_catalog_file" ] || [ "$_cf_fresh" = 1 ] || CC_KEEP_PINS=1
 
   ui_step "corti-bridge setup${CC_VERSION:+ ($CC_VERSION)}"

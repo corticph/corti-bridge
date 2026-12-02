@@ -60,10 +60,10 @@ memory from boot, so before this it kept serving the old code until an explicit 
 restart`.
 
 The same fingerprint covers credentials as `credId` (`cred_id()`, `bin/corti-bridge`): the wrapper
-`cksum`s the shell's `CORTI_BEARER` into it at launch — never the value, ever the fingerprint —
+`cksum`s the launch's `CORTI_BEARER` (shell, else the `~/.env` block) into it — never the value, ever the fingerprint —
 and a mismatch in `/health` joins the same restart-reason list as `upstream`/`buildId`. This is
 what makes a credential rotation (`corti-cli init --fresh`, then a new terminal; `~/.env` never
-refreshes running shells) take effect on the next `corti-bridge` launch, instead of leaving the
+refreshes running shells, though a shell with neither variable re-reads the block) take effect on the next `corti-bridge` launch, instead of leaving the
 in-memory gateway 401-ing upstream with the old key while health looks spotless. `credId: null`
 (hand-started gateway) restarts too — the same call the null-buildId branch makes. `corti-bridge
 doctor` reports the gateway-vs-shell mismatch passively; `corti-bridge models` remains the catalog
