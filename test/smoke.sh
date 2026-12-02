@@ -625,7 +625,7 @@ EOF
   done
   cmp -s "$_pk/models.cat" "$_pk_mf" && cmp -s "$_pk/profile.cat" "$_pk_pf" && _pk_same=yes || _pk_same=no
   check "pkg: setup with a bad catalog changes nothing" "$_pk_same" "yes"
-  printf '{"data":[{"id":"corti-s1","max_input_tokens":1048576},{"id":"x\\"$(touch %s)","max_input_tokens":262144}]}' \
+  printf '{"data":[{"id":"corti-s1-mini-instant","max_input_tokens":262144},{"id":"x\\"$(touch %s)","max_input_tokens":262144}]}' \
     "$_pk/pwned" >"$_pk/cat-inj.json"
   _pk_out="$(_pk_setup 000 --catalog "$_pk/cat-inj.json")" || :
   [ -e "$_pk/pwned" ] && _pk_sd=yes || _pk_sd=no
