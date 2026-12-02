@@ -647,6 +647,7 @@ const link = (n) => `(<${R}/pull/${n}|#${n}>)`;
 const results = [];
 const eq = (name, got, want) => results.push(`${JSON.stringify(got) === JSON.stringify(want) ? "ok  " : "FAIL"} release: ${name}${JSON.stringify(got) === JSON.stringify(want) ? "" : ` (got ${JSON.stringify(got)})`}`);
 delete process.env.SLACK_WEBHOOK;
+delete process.env.SLACK_WEBHOOK_SECONDARY;
 const off = await import(`${url}?off`);
 eq("no webhook leaves the Slack plugin out", off.default.plugins.some((p) => Array.isArray(p) && p[0] === "semantic-release-slack-bot"), false);
 process.env.SLACK_WEBHOOK = "https://hooks.example.invalid/x";
@@ -654,6 +655,9 @@ const on = await import(`${url}?on`);
 const slack = on.default.plugins.find((p) => Array.isArray(p) && p[0] === "semantic-release-slack-bot");
 eq("a webhook adds exactly one Slack plugin", on.default.plugins.filter((p) => Array.isArray(p) && p[0] === "semantic-release-slack-bot").length, 1);
 eq("the plugin reads SLACK_WEBHOOK and names the package", [slack?.[1].slackWebhookEnVar, slack?.[1].packageName], ["SLACK_WEBHOOK", "@corti/bridge"]);
+process.env.SLACK_WEBHOOK_SECONDARY = "https://hooks.example.invalid/y";
+const both = await import(`${url}?both`);
+eq("a second webhook adds a second Slack plugin", both.default.plugins.filter((p) => Array.isArray(p) && p[0] === "semantic-release-slack-bot").map((p) => p[1].slackWebhookEnVar), ["SLACK_WEBHOOK", "SLACK_WEBHOOK_SECONDARY"]);
 eq("lines: breaking, feat, fix, revert, with PR links", on.releaseLines([
   { subject: "revert: undo the flag rename (#5)" },
   { subject: "fix(wrapper): first fix (#4)" },

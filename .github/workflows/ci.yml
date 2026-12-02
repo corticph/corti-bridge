@@ -78,8 +78,9 @@ jobs:
       - run: npx --no-install semantic-release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Empty until the bot exists; release.config.mjs then leaves the Slack plugin out.
+          # An empty one is left out: release.config.mjs adds a Slack plugin per webhook that is set.
           SLACK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK }}
+          SLACK_WEBHOOK_SECONDARY: ${{ secrets.SLACK_WEBHOOK_SECONDARY }}
 
   # semantic-release pushes its tags with GITHUB_TOKEN, which never triggers a workflow, so a v* tag
   # push that reaches this job was made by hand.
