@@ -441,7 +441,7 @@ function countTokens(body) {
 let imageModels = null;
 let imageModelsLoading = null;
 /** model id → catalog `effort.levels` ([] when the model takes no effort), from the same fetch.
- *  null while unknown: translateRequest then falls back to the {high, max} collapse. */
+ *  null while unknown: translateRequest then sends no effort level. */
 let catalogEffortLevels = null;
 let catalogFailedAt = 0;
 const CATALOG_RETRY_MS = 60_000;
@@ -457,7 +457,13 @@ async function effortLevelsLookup() {
 
 function fetchCatalog() {
   if (imageModelsLoading) return imageModelsLoading;
-  const failed = () => { imageModels = null; imageModelsLoading = null; catalogFailedAt = Date.now(); };
+  let logged = false;
+  const failed = (why) => {
+    // Once per fetch: a timeout's destroy() re-fires the error handler.
+    if (!logged) console.error(`corti-proxy: GET /models failed (${why}); effort levels unknown until a retry`);
+    logged = true;
+    imageModels = null; imageModelsLoading = null; catalogFailedAt = Date.now();
+  };
   imageModelsLoading = new Promise((resolve) => {
     const proxyReq = https.request(
       new URL(`${UPSTREAM_OPENAI}/models${EXPERIMENTAL ? "?experimental=true" : ""}`),
@@ -470,23 +476,23 @@ function fetchCatalog() {
          *  outage self-heals on the next image request. */
         upstream.on("end", () => {
           try {
-            if (upstream.statusCode !== 200) { failed(); return resolve(); }
+            if (upstream.statusCode !== 200) { failed(`HTTP ${upstream.statusCode}`); return resolve(); }
             const list = JSON.parse(Buffer.concat(chunks).toString());
             // Corti has answered 200 with an empty list transiently; cached, it would last the process.
-            if (!Array.isArray(list?.data) || !list.data.length) { failed(); return resolve(); }
+            if (!Array.isArray(list?.data) || !list.data.length) { failed("empty list"); return resolve(); }
             const sighted = new Set();
             const levels = new Map();
             for (const m of list.data) {
               if (!m || typeof m.id !== "string") continue;
               if (m.capabilities?.image_input === true) sighted.add(m.id);
-              // A model without an effort object stays unknown (fallback), never "takes no effort".
+              // A model without an effort object stays unknown, never "takes no effort".
               if (m.effort?.supported === false) levels.set(m.id, []);
               else if (Array.isArray(m.effort?.levels)) levels.set(m.id, m.effort.levels);
             }
             imageModels = sighted;
             catalogEffortLevels = levels;
           } catch {
-            failed();
+            failed("unreadable body");
             return resolve();
           }
           imageModelsLoading = null;
@@ -494,13 +500,13 @@ function fetchCatalog() {
         });
       },
     );
-    proxyReq.on("error", () => { failed(); resolve(); });
+    proxyReq.on("error", (err) => { failed(err.code || err.message); resolve(); });
     /** A TCP hang (connection accepted, no response) parks imageModelsLoading forever; every
      *  image request joins the same pending promise with no fallback. Timeout mirrors the error
      *  handler so a hung /models self-heals. destroy() re-fires that error handler — both set the
      *  same null state, so the double-resolve is harmless; keep them aligned if either changes. */
     proxyReq.setTimeout(30_000, () => {
-      failed(); resolve(); proxyReq.destroy();
+      failed("timeout"); resolve(); proxyReq.destroy();
     });
     proxyReq.end();
   });

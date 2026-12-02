@@ -56,6 +56,8 @@ export PATH="$SCRATCH/bin:$PATH"
 export CORTI_PROXY_DIR="$CLONE"
 export CORTI_PORT="$PORT"
 export CORTI_BEARER=test
+# A launch refuses without a tier mapping; this suite tests lifecycle, not models.env.
+export ANTHROPIC_DEFAULT_OPUS_MODEL=corti-s1
 # Shaped like a real Corti URL so the wrapper and gateway both accept it. Nothing is ever sent
 # there: only /health is exercised, which the gateway answers locally.
 export CORTI_BASE_URL="https://ai.test.corti.app/v1"
@@ -344,7 +346,7 @@ check "doctor reports up to date after a pull" \
 check "doctor completes its report when up to date" \
     "$(sh "$BRIDGE" doctor | grep -c '^Summary:')" "1"
 check "doctor writes nothing to stderr" \
-    "$(sh "$BRIDGE" doctor 2>&1 >/dev/null | wc -l | tr -d ' ')" "0"
+    "$({ sh "$BRIDGE" doctor >/dev/null; } 2>&1 | wc -l | tr -d ' ')" "0"
 git -C "$CLONE" checkout -q wip
 check "doctor completes its report on a feature branch" \
     "$(sh "$BRIDGE" doctor | grep -c '^Summary:')" "1"

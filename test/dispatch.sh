@@ -1682,6 +1682,8 @@ check "IMG: null /models still fires the sidecall via VISION_DEFAULT" \
   "$(grep -c 'response_format' imgchat503.log 2>/dev/null || :)" "1"
 check "IMG: null /models sidecall targets VISION_DEFAULT" \
   "$(grep -c '"model":"corti-s1-mini-instant"' imgchat503.log 2>/dev/null || :)" "1"
+check "CATALOG-FAIL: gateway.log names the failed /models fetch" \
+  "$(grep -q 'GET /models failed (HTTP 503); effort levels unknown' imggw_4304.out 2>/dev/null && echo yes || echo no)" "yes"
 kill "$IMGSTUB503_PID" 2>/dev/null || :
 wait "$IMGSTUB503_PID" 2>/dev/null || :
 unset _ir_gw _ir_pid
