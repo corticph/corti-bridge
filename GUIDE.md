@@ -107,7 +107,7 @@ Edit `models.env` directly — hand edits stick until the next `--fresh` overwri
 ./setup.sh --fresh --experimental     # also consider beta models for the fable tier
 ```
 
-The default flow never touches an existing `models.env`; `--fresh` is the only thing that overwrites it.
+The default flow never touches an existing `models.env`; `--fresh` is the only thing that overwrites it. A launch with no tier mapping (no `models.env` and no `ANTHROPIC_DEFAULT_OPUS_MODEL` in the shell) refuses to start, with `no Corti model mapping` and the command to run: `corti-bridge setup`, or `./setup.sh` for a clone.
 
 For per-tier overrides without a full re-fetch, use the interactive picker:
 

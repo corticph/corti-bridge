@@ -649,6 +649,17 @@ fi
 # Sourced before gateway management so the resolved haiku tier is in the gateway's launch env.
 load_models_env
 
+# Without a tier mapping Claude Code sends its own model ids, which Corti rejects.
+if [ -z "${ANTHROPIC_DEFAULT_OPUS_MODEL:-}" ]; then
+    echo "corti-bridge: no Corti model mapping (ANTHROPIC_DEFAULT_OPUS_MODEL is unset and $CORTI_DIR/models.env does not set it)" >&2
+    if [ "$INSTALL_MODE" = clone ]; then
+        echo "corti-bridge: run ./setup.sh from $PROXY_DIR" >&2
+    else
+        echo "corti-bridge: run: corti-bridge setup" >&2
+    fi
+    exit 1
+fi
+
 # CORTI_NO_MANAGE_GATEWAY: use the running gateway as-is, never stop/start it. The advisor
 # child (runAdvisor in translate.mjs) sets this: it spawns `corti-bridge -p` as a one-shot
 # print run through the SAME gateway the parent is serving on, and must not manage that
