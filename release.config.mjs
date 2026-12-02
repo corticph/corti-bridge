@@ -77,24 +77,22 @@ export function slackSuccessMessage(_pluginConfig, context) {
     };
 }
 
-// The plugin fails a release that has no webhook, so it joins only once the secret exists.
-const slack = process.env.SLACK_WEBHOOK
-    ? [
-          [
-              "semantic-release-slack-bot",
-              {
-                  notifyOnSuccess: true,
-                  notifyOnFail: false,
-                  markdownReleaseNotes: false,
-                  packageName: PACKAGE,
-                  onSuccessFunction: slackSuccessMessage,
-                  slackWebhookEnVar: "SLACK_WEBHOOK",
-                  // Only stable releases are announced.
-                  branchesConfig: [{ pattern: "alpha", notifyOnSuccess: false }],
-              },
-          ],
-      ]
-    : [];
+// The plugin fails a release that has no webhook, so each channel joins only once its secret exists.
+const slack = ["SLACK_WEBHOOK", "SLACK_WEBHOOK_SECONDARY"]
+    .filter((name) => process.env[name])
+    .map((name) => [
+        "semantic-release-slack-bot",
+        {
+            notifyOnSuccess: true,
+            notifyOnFail: false,
+            markdownReleaseNotes: false,
+            packageName: PACKAGE,
+            onSuccessFunction: slackSuccessMessage,
+            slackWebhookEnVar: name,
+            // Only stable releases are announced.
+            branchesConfig: [{ pattern: "alpha", notifyOnSuccess: false }],
+        },
+    ]);
 
 export default {
     // A push to alpha publishes 1.x.y-alpha.N under the alpha dist-tag.
