@@ -122,7 +122,7 @@ $(npm prefix -g)/bin/corti-bridge  # The wrapper (npm install), linked to the pa
 
 ## Environment
 
-Read directly from the shell — no local secrets file.
+Read from the shell, else from corti-cli's `~/.env` block (see GUIDE.md, Environment reference).
 
 | Var | Required | Notes |
 |---|---|---|

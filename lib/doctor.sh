@@ -132,23 +132,12 @@ _d_check_claude() {
 # Check 4 — CORTI_BEARER present. ok message is deliberately hedged: presence
 # is never collapsed into validity.
 _d_check_bearer() {
-    _d_cb_fix="Run 'npx @corti/cli models init', then open a new terminal."
-    case "${CORTI_CREDS_SOURCE:-}" in
-        env-block-v*-unsupported)
-            _d_cb_v="${CORTI_CREDS_SOURCE#env-block-v}"
-            _d_cb_from="none (~/.env block v${_d_cb_v%-unsupported} is newer than this corti-bridge reads)"
-            _d_cb_fix="Update corti-bridge, or open a new terminal so the shell exports the credentials."
-            ;;
-        env-block-v*) _d_cb_from="~/.env block (v${CORTI_CREDS_SOURCE#env-block-v})" ;;
-        '') if [ -n "${CORTI_BEARER:-}" ]; then _d_cb_from=shell; else _d_cb_from=none; fi ;;
-        *) _d_cb_from="$CORTI_CREDS_SOURCE" ;;
-    esac
     if [ -z "${CORTI_BEARER:-}" ]; then
-        _d_report FAIL CORTI_BEARER "not set (or empty); source: $_d_cb_from" "$_d_cb_fix"
+        _d_report FAIL CORTI_BEARER "not set (or empty)" \
+            "Run 'npx @corti/cli models init', then open a new terminal."
     else
-        _d_report OK CORTI_BEARER "set (${#CORTI_BEARER} chars, source: $_d_cb_from) - not validated against Corti" ""
+        _d_report OK CORTI_BEARER "set (${#CORTI_BEARER} chars, source: $CORTI_CREDS_SOURCE) - not validated against Corti" ""
     fi
-    unset _d_cb_fix _d_cb_from _d_cb_v
 }
 
 # Check 5 — CORTI_BASE_URL present + shape (glob, looser than gateway regex).
@@ -459,7 +448,7 @@ _d_check_gateway() {
             case "$_d_health" in
                 *"\"upstream\":\"$CORTI_BASE_URL\""*) ;;
                 *)
-                    _d_report WARN gateway "upstream mismatch: running gateway targets $_d_upstream, your shell has CORTI_BASE_URL=$CORTI_BASE_URL" \
+                    _d_report WARN gateway "upstream mismatch: running gateway targets $_d_upstream, this run has CORTI_BASE_URL=$CORTI_BASE_URL" \
                         "A corti-bridge launch will restart to switch upstreams."
                     return 0
                     ;;
@@ -489,7 +478,7 @@ _d_check_gateway() {
                     return 0
                     ;;
                 *'"credId":'*)
-                    _d_report WARN gateway "credential mismatch: running gateway booted with a different CORTI_BEARER than this shell offers" \
+                    _d_report WARN gateway "credential mismatch: running gateway booted with a different CORTI_BEARER than this run offers" \
                         "The gateway 401s upstream until a corti-bridge launch restarts it. $_d_sub"
                     return 0
                     ;;

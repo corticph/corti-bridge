@@ -87,9 +87,8 @@ models_fingerprint() {
     sed -n 's/.*"system_fingerprint"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1
 }
 
-# Drops the fable tier when it is opus by id or, unless $2 = id-only, by fingerprint. An empty
-# fingerprint = no dedupe (unreachable/cold gateway leaves tiers as ranked).
-# $1 models.env content; echoes it back, fable lines removed if they are a duplicate.
+# Echoes models.env content $1 without its fable lines when fable is opus by id or, unless $2 =
+# id-only, by fingerprint. An empty fingerprint = no dedupe (cold pod: tiers stay as ranked).
 models_dedupe_fable() {
   _md_fb="$(printf '%s\n' "$1" | sed -n 's/^ANTHROPIC_DEFAULT_FABLE_MODEL="\(.*\)"$/\1/p')"
   if [ -z "$_md_fb" ]; then
@@ -163,9 +162,9 @@ models_catalog_pins() {
     _mc_key="ANTHROPIC_DEFAULT_$(printf '%s' "$_mc_tier" | tr '[:lower:]' '[:upper:]')_MODEL"
     [ "$(models_env_get "$3" "${_mc_key}_PIN" || true)" = 1 ] || continue
     _mc_id="$(models_env_get "$3" "$_mc_key" || true)"
+    case "$_mc_id" in '') continue ;; esac
     # --emit rejects an id the ranker can't use from this catalog, which is the membership test;
     # a comma would smuggle a second pick past it.
-    case "$_mc_id" in '') continue ;; esac
     if case "$_mc_id" in *,*) false ;; esac && node "$1" --emit "$2" "$_mc_tier=$_mc_id" >/dev/null 2>&1; then
       _mc_out="${_mc_out:+$_mc_out,}$_mc_tier=$_mc_id"
     else
@@ -178,7 +177,7 @@ models_catalog_pins() {
 # 0 = models.env present and current, 1 = not written (caller records it).
 # Outcome for scripted callers: CC_MODELS_WROTE (1 = this run wrote the file), CC_MODELS_FAIL
 # (reason code when not written), CC_MODELS_HTTP (status behind credentials_rejected / http_error).
-# $1 state dir, $2 force (1 = --fresh: overwrite even if it exists),
+# $1 state dir, $2 force (1 = --fresh or --catalog: overwrite even if it exists),
 # $3 experimental (1 = fetch with ?experimental=true so betas compete for fable)
 models_configure() {
   _md_dir="$1"
