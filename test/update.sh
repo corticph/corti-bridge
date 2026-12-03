@@ -56,6 +56,8 @@ export PATH="$SCRATCH/bin:$PATH"
 export CORTI_PROXY_DIR="$CLONE"
 export CORTI_PORT="$PORT"
 export CORTI_BEARER=test
+# A launch refuses without a tier mapping; this suite tests lifecycle, not models.env.
+export ANTHROPIC_DEFAULT_OPUS_MODEL=corti-s1
 # Shaped like a real Corti URL so the wrapper and gateway both accept it. Nothing is ever sent
 # there: only /health is exercised, which the gateway answers locally.
 export CORTI_BASE_URL="https://ai.test.corti.app/v1"
@@ -125,6 +127,14 @@ check "and does not restart again on the next launch" \
 # Realign the gateway with the suite's base state: everything below asserts on other reasons.
 CORTI_BEARER=test
 CORTI_NO_UPDATE_CHECK=1 sh "$BRIDGE" >/dev/null 2>&1
+
+# --- M. the one-time migrate notice: a clone that is not behind still gets it, once ------
+# The clone's unbaked bin locates its own tree, so the notice runs without CORTI_PROXY_DIR.
+migrate_count() { env -u CORTI_PROXY_DIR sh "$BRIDGE" "$@" 2>&1 | grep -c 'corti-bridge migrate' || :; }
+check "migrate notice: not while CORTI_PROXY_DIR is set" "$(launch_count 'corti-bridge migrate')" "0"
+check "migrate notice: not in print mode" "$(migrate_count -p hi)" "0"
+check "migrate notice: shown after a session" "$(migrate_count)" "1"
+check "migrate notice: shown only once" "$(migrate_count)" "0"
 
 # --- E-H. the notice and its guards -----------------------------------------------------
 echo "// up1" >> "$SCRATCH/up/translate.mjs"
@@ -336,7 +346,7 @@ check "doctor reports up to date after a pull" \
 check "doctor completes its report when up to date" \
     "$(sh "$BRIDGE" doctor | grep -c '^Summary:')" "1"
 check "doctor writes nothing to stderr" \
-    "$(sh "$BRIDGE" doctor 2>&1 >/dev/null | wc -l | tr -d ' ')" "0"
+    "$({ sh "$BRIDGE" doctor >/dev/null; } 2>&1 | wc -l | tr -d ' ')" "0"
 git -C "$CLONE" checkout -q wip
 check "doctor completes its report on a feature branch" \
     "$(sh "$BRIDGE" doctor | grep -c '^Summary:')" "1"

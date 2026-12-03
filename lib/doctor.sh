@@ -136,7 +136,7 @@ _d_check_bearer() {
         _d_report FAIL CORTI_BEARER "not set (or empty)" \
             "Run 'npx @corti/cli models init', then open a new terminal."
     else
-        _d_report OK CORTI_BEARER "set (${#CORTI_BEARER} chars) - not validated against Corti" ""
+        _d_report OK CORTI_BEARER "set (${#CORTI_BEARER} chars, source: $CORTI_CREDS_SOURCE) - not validated against Corti" ""
     fi
 }
 
@@ -448,7 +448,7 @@ _d_check_gateway() {
             case "$_d_health" in
                 *"\"upstream\":\"$CORTI_BASE_URL\""*) ;;
                 *)
-                    _d_report WARN gateway "upstream mismatch: running gateway targets $_d_upstream, your shell has CORTI_BASE_URL=$CORTI_BASE_URL" \
+                    _d_report WARN gateway "upstream mismatch: running gateway targets $_d_upstream, this run has CORTI_BASE_URL=$CORTI_BASE_URL" \
                         "A corti-bridge launch will restart to switch upstreams."
                     return 0
                     ;;
@@ -478,7 +478,7 @@ _d_check_gateway() {
                     return 0
                     ;;
                 *'"credId":'*)
-                    _d_report WARN gateway "credential mismatch: running gateway booted with a different CORTI_BEARER than this shell offers" \
+                    _d_report WARN gateway "credential mismatch: running gateway booted with a different CORTI_BEARER than this run offers" \
                         "The gateway 401s upstream until a corti-bridge launch restarts it. $_d_sub"
                     return 0
                     ;;

@@ -58,7 +58,7 @@ if [ "$PROXY_DIR" = /path/to/corti-bridge ]; then
     if [ -n "$_sd" ] && [ -f "$_sd/gateway.mjs" ]; then PROXY_DIR="$_sd"; fi
     unset _sd
 fi
-unset -f _self_dir 2>/dev/null || true
+# _self_dir stays defined: migrate resolves the npm install's tree with it.
 unset _sd_p _sd_n _sd_t 2>/dev/null || true
 
 # clone uses the same -d .git test update and doctor make. The npm package never ships setup.sh, so
@@ -305,6 +305,54 @@ update_notice() {
     echo "  corti-bridge update" >&2
 }
 
+# Once per clone, after a session: corti-bridge also ships as an npm package. Same gates as the
+# commits-behind notice, plus clone only (update_enabled also passes npm installs).
+migrate_notice_due() {
+    [ "$INSTALL_MODE" = clone ] || return 1
+    [ ! -f "$CORTI_DIR/migrate.noticed" ] || return 1
+    # migrate refuses while CORTI_PROXY_DIR is set, so don't advertise it.
+    [ -z "${CORTI_PROXY_DIR:-}" ] || return 1
+    update_enabled "$@"
+}
+
+migrate_notice() {
+    _u_pkg="$(pkg_field name)"
+    echo "" >&2
+    echo "corti-bridge: now also an npm package. To switch this install over:" >&2
+    echo "  npm i -g ${_u_pkg:-@corti/bridge}" >&2
+    echo "  corti-bridge migrate" >&2
+    { mkdir -p "$CORTI_DIR" && printf "" > "$CORTI_DIR/migrate.noticed"; } 2>/dev/null || true
+}
+
+# Only when the shell sets neither credential does corti-cli's ~/.env block fill both, so a shell
+# override never pairs with the block's other half. Parsed, never sourced; the source is for doctor.
+creds_load() {
+    CORTI_CREDS_SOURCE=none
+    if [ -n "${CORTI_BEARER:-}" ] || [ -n "${CORTI_BASE_URL:-}" ]; then
+        CORTI_CREDS_SOURCE=shell
+        return 0
+    fi
+    [ -f "$HOME/.env" ] || return 0
+    # One pass, so the pair comes from one read. The markers are a frozen contract with corti-cli:
+    # values are verbatim after the first `=`, from the last complete block, which must hold both.
+    _cl_pair="$(awk '
+        $0 == "# >>> corti-cli >>>" { inb = 1; b = ""; u = ""; next }
+        inb && $0 == "# <<< corti-cli <<<" { inb = 0; fb = b; fu = u; next }
+        inb && /^CORTI_BEARER=/ { b = substr($0, 14) }
+        inb && /^CORTI_BASE_URL=/ { u = substr($0, 16) }
+        END { if (fb != "" && fu != "") printf "%s\n%s", fu, fb }' "$HOME/.env" 2>/dev/null || true)"
+    if [ -n "$_cl_pair" ]; then
+        CORTI_BASE_URL="${_cl_pair%%
+*}"
+        CORTI_BEARER="${_cl_pair#*
+}"
+        export CORTI_BEARER CORTI_BASE_URL
+        CORTI_CREDS_SOURCE='~/.env block'
+    fi
+    unset _cl_pair
+}
+creds_load
+
 # --stop / --restart bypass the credential and claude-installed guards: --stop needs
 # neither; --restart needs creds but not claude.
 case "${1:-}" in
@@ -343,6 +391,22 @@ case "${1:-}" in
         echo "corti-bridge: update needs the full lib (run ./setup.sh from your clone first, or set CORTI_PROXY_DIR)" >&2
         exit 1
         ;;
+    migrate)
+        # Moves a clone install onto the npm install; needs no creds, claude or gateway.
+        for _cc_lib in ui pathrc doctor migrate; do
+            if [ ! -f "$PROXY_DIR/lib/$_cc_lib.sh" ]; then
+                echo "corti-bridge: migrate needs the full lib (missing lib/$_cc_lib.sh) — run it from the npm install" >&2
+                exit 1
+            fi
+        done
+        . "$PROXY_DIR/lib/ui.sh"
+        . "$PROXY_DIR/lib/pathrc.sh"
+        . "$PROXY_DIR/lib/doctor.sh"
+        . "$PROXY_DIR/lib/migrate.sh"
+        shift
+        migrate_run "$@"
+        exit $?
+        ;;
     --restart|restart)
         mkdir -p "$CORTI_DIR"
         # Creds before kill: don't drop a working gateway for a missing token.
@@ -370,7 +434,8 @@ case "${1:-}" in
         # gateway.mjs lives in); an uninstalled wrapper holds the placeholder and the lib is
         # missing, so fall back to the checks that need nothing.
         _cc_lib_ok=0
-        if [ -f "$PROXY_DIR/lib/doctor.sh" ]; then
+        if [ -f "$PROXY_DIR/lib/doctor.sh" ] && [ -f "$PROXY_DIR/lib/ui.sh" ] &&
+            [ -f "$PROXY_DIR/lib/pathrc.sh" ] && [ -f "$PROXY_DIR/lib/models.sh" ]; then
             . "$PROXY_DIR/lib/ui.sh"
             . "$PROXY_DIR/lib/pathrc.sh"
             . "$PROXY_DIR/lib/models.sh"
@@ -379,7 +444,8 @@ case "${1:-}" in
         fi
         if [ "$_cc_lib_ok" != 1 ]; then
             echo "corti-bridge: doctor needs the full lib (run ./setup.sh from your clone first, or set CORTI_PROXY_DIR)" >&2
-            exit 1
+            # 2, doctor's "broken": a caller reading 1 as "warnings only" would pass an install that can't run.
+            exit 2
         fi
         unset _cc_lib_ok
         shift
@@ -388,7 +454,7 @@ case "${1:-}" in
         ;;
     setup)
         # Configure only: an npm install has no wrapper to copy and no PATH to edit, and a caller
-        # like corti-cli runs this headless right after installing. Creds come from the env.
+        # like corti-cli runs this headless right after installing.
         _cc_missing=''
         for _cc_lib in ui preflight models profile configure; do
             [ -f "$PROXY_DIR/lib/$_cc_lib.sh" ] || _cc_missing="$_cc_missing $_cc_lib.sh"
@@ -494,11 +560,12 @@ corti-bridge — Claude Code on Corti models.
 Usage: corti-bridge [--anthropic] [args passed to claude]
        corti-bridge --stop
        corti-bridge --version
-       corti-bridge setup [--yes] [--json] [--fresh] [--experimental]
+       corti-bridge setup [--yes] [--json] [--fresh] [--experimental] [--catalog <file>]
        corti-bridge restart
        corti-bridge doctor [--deep]
        corti-bridge models [--experimental] [--reset]
        corti-bridge update [--dry-run]
+       corti-bridge migrate
        corti-bridge theme
        corti-bridge help
 
@@ -513,6 +580,9 @@ Usage: corti-bridge [--anthropic] [args passed to claude]
                applies when (never restarts a running gateway; --dry-run just reports).
                An npm install prints the npm command instead
   upgrade      Alias for update
+  migrate      Move a clone install (./setup.sh) onto the npm install: removes the clone's
+               wrapper (and its PATH block when nothing else uses that directory); keeps
+               ~/.corti-bridge and the clone itself
   doctor       Run diagnostics on the install, gateway, and state (no creds needed)
   doctor --deep  Also probe Corti's /models endpoint (active; needs CORTI_BEARER)
   models       Interactively pick which Corti model backs each tier (needs creds)
@@ -578,6 +648,17 @@ fi
 # Model aliases live here rather than in settings.json so they never leak into a plain `claude`.
 # Sourced before gateway management so the resolved haiku tier is in the gateway's launch env.
 load_models_env
+
+# Without a tier mapping Claude Code sends its own model ids, which Corti rejects.
+if [ -z "${ANTHROPIC_DEFAULT_OPUS_MODEL:-}" ]; then
+    echo "corti-bridge: no Corti model mapping (ANTHROPIC_DEFAULT_OPUS_MODEL is unset and $CORTI_DIR/models.env does not set it)" >&2
+    if [ "$INSTALL_MODE" = clone ]; then
+        echo "corti-bridge: run ./setup.sh from $PROXY_DIR" >&2
+    else
+        echo "corti-bridge: run: corti-bridge setup" >&2
+    fi
+    exit 1
+fi
 
 # CORTI_NO_MANAGE_GATEWAY: use the running gateway as-is, never stop/start it. The advisor
 # child (runAdvisor in translate.mjs) sets this: it spawns `corti-bridge -p` as a one-shot
@@ -718,10 +799,13 @@ export API_FORCE_IDLE_TIMEOUT="${API_FORCE_IDLE_TIMEOUT:-0}"
 # exec is the normal path: the wrapper's job is done and it should get out of the way. It is
 # given up only when a notice is waiting, because printing one means outliving the session.
 _u_behind="$(update_behind "$@" || true)"
-if [ -n "$_u_behind" ]; then
+_u_migrate=0
+if migrate_notice_due "$@"; then _u_migrate=1; fi
+if [ -n "$_u_behind" ] || [ "$_u_migrate" = 1 ]; then
     _u_status=0
     CLAUDE_CONFIG_DIR="$profile_dir" claude "$@" || _u_status=$?
     update_notice "$_u_behind"
+    if [ "$_u_migrate" = 1 ]; then migrate_notice; fi
     exit "$_u_status"
 fi
 CLAUDE_CONFIG_DIR="$profile_dir" exec claude "$@"

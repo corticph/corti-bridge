@@ -435,7 +435,8 @@ else
 
   # A fixed, credential-free environment: nothing may leak in from the developer's shell.
   _pk_env() {
-    env -u CORTI_BEARER -u CORTI_BASE_URL -u CORTI_PROXY_DIR -u CC_PROXY_DIR \
+    env -u CORTI_BEARER -u CORTI_BASE_URL -u CORTI_PROXY_DIR -u CC_PROXY_DIR -u ANTHROPIC_DEFAULT_OPUS_MODEL \
+      -u ANTHROPIC_DEFAULT_SONNET_MODEL -u ANTHROPIC_DEFAULT_HAIKU_MODEL -u ANTHROPIC_DEFAULT_FABLE_MODEL \
       HOME="$_pk/home" SHELL=/bin/zsh CORTI_PROXY_CONFIG_DIR="$_pk/home/.corti-bridge" \
       CORTI_PROXY_BIN_DIR="$_pk/bin" CORTI_PORT=45933 CORTI_NO_UPDATE_CHECK=1 NO_COLOR=1 "$@"
   }
@@ -577,6 +578,105 @@ EOF
     "$(models_env_get "$_pk/home/.corti-bridge/profile.env" CLAUDE_CONFIG_DIR)" "$_pk/home/.claude"
   cp "$_pk/models.good" "$_pk_mf"
 
+  # --catalog ranks only the caller's models; STUB_CURL=000 proves /models is never fetched.
+  _pk_pf="$_pk/home/.corti-bridge/profile.env"
+  _pk_tiers() { for _t in OPUS SONNET HAIKU; do printf '%s ' "$(models_env_get "$_pk_mf" "ANTHROPIC_DEFAULT_${_t}_MODEL")"; done; }
+  printf '{"data":[{"id":"corti-s1-mini","max_input_tokens":262144},{"id":"corti-s1-mini-instant","max_input_tokens":262144}]}' >"$_pk/cat-a.json"
+  rm -rf "$_pk/home/.corti-bridge"
+  _pk_out="$(_pk_setup 000 --catalog "$_pk/cat-a.json")" && _pk_rc=0 || _pk_rc=$?
+  check "pkg: setup --catalog on a first run, without a fetch" \
+    "$_pk_rc:$(printf '%s' "$_pk_out" | _pk_field models_written):$(printf '%s' "$_pk_out" | _pk_field profile_written)" "0:true:true"
+  check "pkg: setup --catalog ranks only its models" "$(_pk_tiers)" "corti-s1-mini corti-s1-mini corti-s1-mini-instant "
+  printf 'CLAUDE_CONFIG_DIR="%s"\n' "$_pk/custom-profile" >"$_pk_pf"
+  printf '{"data":[{"id":"corti-s1","max_input_tokens":1048576},{"id":"corti-s1-mini-instant","max_input_tokens":262144}]}' >"$_pk/cat-b.json"
+  # A pin survives when the new catalog holds its model (sonnet), and re-ranks when it doesn't (opus).
+  sed 's/^ANTHROPIC_DEFAULT_SONNET_MODEL=.*/ANTHROPIC_DEFAULT_SONNET_MODEL="corti-s1-mini-instant"/' "$_pk_mf" >"$_pk/m.tmp"
+  { cat "$_pk/m.tmp"; printf 'ANTHROPIC_DEFAULT_SONNET_MODEL_PIN="1"\nANTHROPIC_DEFAULT_OPUS_MODEL_PIN="1"\n'; } >"$_pk_mf"
+  _pk_out="$(_pk_setup 000 --catalog "$_pk/cat-b.json")" || :
+  check "pkg: setup --catalog keeps only the pins it still holds" \
+    "$(_pk_tiers)$(grep '_PIN=' "$_pk_mf" | tr '\n' ' ')" \
+    'corti-s1 corti-s1-mini-instant corti-s1-mini-instant ANTHROPIC_DEFAULT_SONNET_MODEL_PIN="1" '
+  check "pkg: setup --catalog says which pin it dropped" "$(grep -c 'opus pin corti-s1-mini is not a usable model in the catalog' "$_pk/err" || :)" "1"
+  check "pkg: setup --catalog keeps a custom profile" \
+    "$(printf '%s' "$_pk_out" | _pk_field profile_written):$(models_env_get "$_pk_pf" CLAUDE_CONFIG_DIR)" "false:$_pk/custom-profile"
+  cp "$_pk_pf" "$_pk/profile.custom"
+  _pk_out="$(_pk_setup 000 --catalog "$_pk/cat-b.json" --fresh)" || :
+  check "pkg: setup --catalog --fresh drops every pin" "$(_pk_tiers)$(grep -c '_PIN=' "$_pk_mf" || :)" "corti-s1 corti-s1 corti-s1-mini-instant 0"
+  check "pkg: setup --catalog --fresh resets the profile" "$(models_env_get "$_pk_pf" CLAUDE_CONFIG_DIR)" "$_pk/home/.claude"
+  cp "$_pk/profile.custom" "$_pk_pf"
+  # A kept fable pin never repeats opus, even with the fingerprint probe offline.
+  printf 'ANTHROPIC_DEFAULT_FABLE_MODEL="corti-s1-ultra"\nANTHROPIC_DEFAULT_FABLE_MODEL_PIN="1"\n' >>"$_pk_mf"
+  printf '{"data":[{"id":"corti-s1-ultra","max_input_tokens":1048576},{"id":"corti-s1-mini-instant","max_input_tokens":262144}]}' >"$_pk/cat-u.json"
+  _pk_setup 000 --catalog "$_pk/cat-u.json" >/dev/null || :
+  check "pkg: setup --catalog drops a pinned fable that repeats opus" \
+    "$(models_env_get "$_pk_mf" ANTHROPIC_DEFAULT_OPUS_MODEL):$(grep -c '^ANTHROPIC_DEFAULT_FABLE' "$_pk_mf" || :)" "corti-s1-ultra:0"
+  printf 'ANTHROPIC_DEFAULT_FABLE_MODEL="corti-s1-ultra"\nANTHROPIC_DEFAULT_FABLE_MODEL_PIN="1"\n' >>"$_pk_mf"
+  printf '{"data":[{"id":"corti-s1-ultra","max_input_tokens":1048576},{"id":"corti-s1","max_input_tokens":1048576}]}' >"$_pk/cat-u2.json"
+  _pk_setup 000 --catalog "$_pk/cat-u2.json" >/dev/null || :
+  check "pkg: setup --catalog keeps a pinned fable that is not opus" \
+    "$(models_env_get "$_pk_mf" ANTHROPIC_DEFAULT_FABLE_MODEL):$(models_env_get "$_pk_mf" ANTHROPIC_DEFAULT_FABLE_MODEL_PIN)" "corti-s1-ultra:1"
+  _pk_setup 000 --catalog "$_pk/cat-b.json" >/dev/null || :
+  cp "$_pk_mf" "$_pk/models.cat"
+  cp "$_pk_pf" "$_pk/profile.cat"
+  printf '{"data":[{"id":"corti-s1"' >"$_pk/cat-bad.json"
+  printf '{"data":[{"id":"corti-s1-embedding","max_input_tokens":16384}]}' >"$_pk/cat-none.json"
+  for _pk_c in "$_pk/cat-bad.json" "$_pk/cat-none.json" "$_pk/cat-missing.json"; do
+    _pk_out="$(_pk_setup ok --catalog "$_pk_c")" && _pk_rc=0 || _pk_rc=$?
+    check "pkg: setup --catalog $(basename "$_pk_c") reason" "$_pk_rc:$(printf '%s' "$_pk_out" | _pk_field reason)" '1:"catalog_invalid"'
+  done
+  cmp -s "$_pk/models.cat" "$_pk_mf" && cmp -s "$_pk/profile.cat" "$_pk_pf" && _pk_same=yes || _pk_same=no
+  check "pkg: setup with a bad catalog changes nothing" "$_pk_same" "yes"
+  printf '{"data":[{"id":"corti-s1-mini-instant","max_input_tokens":262144},{"id":"x\\"$(touch %s)","max_input_tokens":262144}]}' \
+    "$_pk/pwned" >"$_pk/cat-inj.json"
+  _pk_out="$(_pk_setup 000 --catalog "$_pk/cat-inj.json")" || :
+  [ -e "$_pk/pwned" ] && _pk_sd=yes || _pk_sd=no
+  check "pkg: a catalog id with shell characters is skipped, never run" \
+    "$(printf '%s' "$_pk_out" | _pk_field ok):$_pk_sd:$(grep -c '"x' "$_pk_mf" || :)" "true:no:0"
+  mv "$_pk/home/.corti-bridge" "$_pk/state.keep"
+  _pk_setup ok --catalog "$_pk/cat-bad.json" >/dev/null || :
+  [ -e "$_pk/home/.corti-bridge" ] && _pk_sd=yes || _pk_sd=no
+  check "pkg: setup with a bad catalog writes no state" "$_pk_sd" "no"
+  rm -rf "$_pk/home/.corti-bridge"
+  mv "$_pk/state.keep" "$_pk/home/.corti-bridge"
+  _pk_out="$(_pk_setup ok --catalog)" || :
+  check "pkg: setup --catalog without a file is usage" "$(printf '%s' "$_pk_out" | _pk_field reason)" '"usage"'
+  _pk_out="$(_pk_setup ok --catalog --yes)" || :
+  check "pkg: setup --catalog never takes a flag as its file" "$(printf '%s' "$_pk_out" | _pk_field reason)" '"usage"'
+  cp "$_pk/models.good" "$_pk_mf"
+
+  # The bearer's 9 chars prove the split at the first `=` and the kept space.
+  _pk_dotenv() {
+    printf 'CORTI_BEARER=outside\n# >>> corti-cli%s >>>\nCORTI_BEARER=env=bl ck\nCORTI_BASE_URL=%s\n# <<< corti-cli <<<\nFOO=1\n' \
+      "$1" "${2:-https://ai.eu.corti.app/v1}" >"$_pk/home/.env"
+  }
+  _pk_cred() { _pk_env PATH="$_pk/stubs:$PATH" STUB_CATALOG="$_pk_cat" "$@"; }
+  _pk_doc() { _pk_cred "$@" "$B" doctor 2>&1 || :; }
+  _pk_dotenv ''
+  _pk_out="$(_pk_cred "$B" setup --json </dev/null 2>"$_pk/err")" && _pk_rc=0 || _pk_rc=$?
+  check "pkg: creds from the ~/.env block" "$_pk_rc:$(printf '%s' "$_pk_out" | _pk_field creds)" "0:true"
+  check "pkg: doctor names the block" "$(_pk_doc | grep -c '(9 chars, source: ~/.env block)')" "1"
+  check "pkg: block bearer never printed" "$({ _pk_doc; printf '%s' "$_pk_out"; cat "$_pk/err"; } | grep -c 'bl ck' || :)" "0"
+  check "pkg: shell credentials win over the block" \
+    "$(_pk_doc CORTI_BEARER=shell CORTI_BASE_URL=https://ai.eu.corti.app/v1 | grep -c '(5 chars, source: shell)')" "1"
+  _pk_out="$(_pk_cred CORTI_BASE_URL=https://ai.eu.corti.app/v1 "$B" setup --json </dev/null 2>/dev/null)" || :
+  check "pkg: a half-set shell never borrows the block" "$(printf '%s' "$_pk_out" | _pk_field missing)" '["CORTI_BEARER"]'
+  _pk_dotenv '' http://example.com
+  check "pkg: a plain launch reads the block" "$(_pk_cred "$B" </dev/null 2>&1 | grep -c 'CORTI_BASE_URL must look like' || :)" "1"
+  _pk_dotenv ''
+  mv "$_pk_mf" "$_pk/m.aside"
+  # NO_MANAGE: a regressed guard must never start a gateway that calls Corti with the fixture bearer.
+  _pk_out="$(_pk_cred CORTI_NO_MANAGE_GATEWAY=1 "$B" </dev/null 2>&1)" && _pk_rc=0 || _pk_rc=$?
+  check "pkg: a launch without a tier mapping refuses" "$_pk_rc:$(printf '%s' "$_pk_out" | grep -c 'no Corti model mapping')" "1:1"
+  check "pkg: --version works without a tier mapping" "$(_pk_cred "$B" --version 2>/dev/null)" "9.9.9-smoke"
+  mv "$_pk/m.aside" "$_pk_mf"
+  _pk_dotenv ' v2'
+  _pk_out="$(_pk_cred "$B" setup --json </dev/null 2>/dev/null)" || :
+  check "pkg: a marker with a version suffix is not a block" "$(printf '%s' "$_pk_out" | _pk_field reason)" '"creds_missing"'
+  printf '# >>> corti-cli >>>\nCORTI_BEARER=b\nCORTI_BASE_URL=https://ai.eu.corti.app/v1\n' >"$_pk/home/.env"
+  _pk_out="$(_pk_cred "$B" setup --json </dev/null 2>/dev/null)" || :
+  check "pkg: an unterminated block is not a block" "$(printf '%s' "$_pk_out" | _pk_field reason)" '"creds_missing"'
+  rm -f "$_pk/home/.env"
+
   # A kept profile.env a launch can't load is never reported ready either.
   cp "$_pk/home/.corti-bridge/profile.env" "$_pk/profile.keep"
   printf 'CORTI_FOR' >>"$_pk/home/.corti-bridge/profile.env"
@@ -621,6 +721,94 @@ EOF
 
   _pk_env "$B" --stop >/dev/null 2>&1 && _pk_rc=0 || _pk_rc=$?
   check "pkg: --stop with no gateway exits 0" "$_pk_rc" "0"
+
+  # --- migrate: a clone wrapper ahead of the npm bin, PATH blocks in two shells ---
+  # env -i: no ZDOTDIR, CORTI_PROXY_DIR or real PATH entry may reach the run.
+  _mg="$SCRATCH/mg"
+  _mg_h="$_mg/home"
+  _mg_c="$_mg_h/.local/bin/corti-bridge"
+  _mg_fish="$_mg_h/.config/fish/conf.d/corti-bridge.fish"
+  mkdir -p "$_mg_h/.local/bin" "$_mg/dotfiles" "$_mg/other/bin"
+  _mg_block() { (HOME="$_mg_h"; . "$REPO/lib/ui.sh"; . "$REPO/lib/pathrc.sh"; pathrc_block "$1" "$_mg_h/.local/bin"); }
+  _mg_reset() {
+    sed "s#/path/to/corti-bridge#$_pk/src#" "$REPO/bin/corti-bridge" >"$_mg_c"
+    chmod +x "$_mg_c"
+    printf 'export FOO=1\n\n%s\n' "$(_mg_block zsh)" >"$_mg/dotfiles/zshrc"
+    chmod 600 "$_mg/dotfiles/zshrc"
+    ln -sf "$_mg/dotfiles/zshrc" "$_mg_h/.zshrc"
+    # An edited block: the user's own line inside it must survive.
+    _mg_block bash | sed 's/^esac$/  export BAR=1\nesac/' >"$_mg_h/.bash_profile"
+    # fish's file is deleted whole, so it must hold nothing but the block.
+    mkdir -p "$_mg_h/.config/fish/conf.d"
+    printf '\n%s\n' "$(_mg_block fish)" >"$_mg_fish"
+  }
+  # $1 is PATH ("-" = the clone wrapper ahead of the npm bin); a VAR=x prefix on a function
+  # call would outlive the call in dash.
+  _mg_run() {
+    _mg_p="$1"
+    shift
+    [ "$_mg_p" != - ] || _mg_p="$_mg_h/.local/bin:$_pk/prefix/bin:/usr/bin:/bin"
+    env -i HOME="$_mg_h" SHELL=/bin/bash PATH="$_mg_p" CORTI_PORT=45933 NO_COLOR=1 "$@" migrate >"$_mg/out" 2>&1
+  }
+  _mg_reset
+  _mg_bash_before="$(cksum <"$_mg_h/.bash_profile")"
+
+  _mg_run "$_mg_h/.local/bin:/usr/bin:/bin" "$_mg_c" && _pk_rc=0 || _pk_rc=$?
+  check "migrate: no npm install on PATH refuses" "$_pk_rc:$([ -f "$_mg_c" ] && echo kept):$(grep -c 'no other corti-bridge on PATH' "$_mg/out")" "1:kept:1"
+  _mg_run - env CORTI_PROXY_DIR="$_pk/src" "$_mg_c" && _pk_rc=0 || _pk_rc=$?
+  check "migrate: CORTI_PROXY_DIR set refuses" "$_pk_rc:$([ -f "$_mg_c" ] && echo kept):$(grep -c 'CORTI_PROXY_DIR is set' "$_mg/out")" "1:kept:1"
+  ln -s "$_pk/src/bin/corti-bridge" "$_mg/other/bin/corti-bridge"
+  _mg_run "$_mg_h/.local/bin:$_mg/other/bin:$_pk/prefix/bin:/usr/bin:/bin" "$_mg_c" && _pk_rc=0 || _pk_rc=$?
+  check "migrate: a source tree next on PATH refuses" "$_pk_rc:$([ -f "$_mg_c" ] && echo kept):$(grep -c 'not an npm install' "$_mg/out")" "1:kept:1"
+  ln -sf "$_pk/src/bin/corti-bridge" "$_mg_c"
+  _mg_run - "$B" && _pk_rc=0 || _pk_rc=$?
+  check "migrate: a symlink into a clone refuses" "$_pk_rc:$([ -L "$_mg_c" ] && echo kept):$(grep -c 'symlink into the source tree' "$_mg/out")" "1:kept:1"
+  rm -f "$_mg_c"
+  printf '#!/bin/sh\necho mine\n' >"$_mg/foreign" && chmod +x "$_mg/foreign" && cp "$_mg/foreign" "$_mg_c"
+  _mg_run - "$B" && _pk_rc=0 || _pk_rc=$?
+  check "migrate: a foreign file at the wrapper path refuses" "$_pk_rc:$(cmp -s "$_mg/foreign" "$_mg_c" && echo kept):$(grep -c 'not a corti-bridge clone wrapper' "$_mg/out")" "1:kept:1"
+
+  # Another program in the bin dir keeps the PATH block.
+  _mg_reset
+  printf "" >"$_mg_h/.local/bin/other-tool"
+  _mg_run - "$B" && _pk_rc=0 || _pk_rc=$?
+  check "migrate: run by the npm install removes the wrapper" "$_pk_rc:$([ -e "$_mg_c" ] && echo kept || echo gone)" "0:gone"
+  check "migrate: other programs keep the PATH block" "$(count_markers "$_mg/dotfiles/zshrc")" "1"
+  rm -f "$_mg_h/.local/bin/other-tool"
+
+  # The bin dir is otherwise empty: blocks go from every shell, $SHELL is bash.
+  _mg_reset
+  _mg_run - "$_mg_c" && _pk_rc=0 || _pk_rc=$?
+  check "migrate: run by the clone wrapper itself exits 0" "$_pk_rc" "0"
+  check "migrate: zsh block removed under SHELL=bash" "$(count_markers "$_mg/dotfiles/zshrc")" "0"
+  check "migrate: symlinked rc stays a symlink" "$([ -L "$_mg_h/.zshrc" ] && echo link)" "link"
+  check "migrate: rc keeps the user's lines and mode" \
+    "$(grep -c 'export FOO=1' "$_mg/dotfiles/zshrc"):$(ls -l "$_mg/dotfiles/zshrc" | cut -c1-10)" "1:-rw-------"
+  check "migrate: an edited block is left alone" "$(cksum <"$_mg_h/.bash_profile")" "$_mg_bash_before"
+  check "migrate: the fish file is removed" "$([ -e "$_mg_fish" ] && echo kept || echo gone)" "gone"
+  check "migrate: says the clone path" "$(grep -c "$_pk/src" "$_mg/out")" "1"
+  _mg_run - "$B" && _pk_rc=0 || _pk_rc=$?
+  check "migrate: a rerun has nothing to do" "$_pk_rc:$(grep -c 'nothing to migrate' "$_mg/out")" "0:1"
+
+  # A fish file with a line of the user's own is left alone.
+  _mg_reset
+  printf 'set -x BAZ 1\n' >>"$_mg_fish"
+  _mg_fish_before="$(cksum <"$_mg_fish")"
+  _mg_run - "$B" && _pk_rc=0 || _pk_rc=$?
+  check "migrate: a fish file holding more than the block is left alone" "$_pk_rc:$(cksum <"$_mg_fish" 2>/dev/null)" "0:$_mg_fish_before"
+
+  # The pre-rename fish file is checked the same way before it is deleted.
+  _mg_reset
+  printf 'set -x BAZ 1\n' >"$_mg_h/.config/fish/conf.d/corti-claude.fish"
+  _mg_run - "$B" && _pk_rc=0 || _pk_rc=$?
+  check "migrate: a foreign legacy fish file is left alone" "$_pk_rc:$(cat "$_mg_h/.config/fish/conf.d/corti-claude.fish" 2>/dev/null)" "0:set -x BAZ 1"
+
+  # A clone wrapper in a bin dir only setup.sh was told about is not "nothing to migrate".
+  sed "s#/path/to/corti-bridge#$_pk/src#" "$REPO/bin/corti-bridge" >"$_mg/other/bin/corti-bridge.new"
+  rm -f "$_mg/other/bin/corti-bridge"
+  mv "$_mg/other/bin/corti-bridge.new" "$_mg/other/bin/corti-bridge" && chmod +x "$_mg/other/bin/corti-bridge"
+  _mg_run "$_mg/other/bin:$_pk/prefix/bin:/usr/bin:/bin" "$B" && _pk_rc=0 || _pk_rc=$?
+  check "migrate: a clone wrapper elsewhere on PATH refuses" "$_pk_rc:$(grep -c 'outside' "$_mg/out")" "1:1"
 fi
 
 # --- npm update check: which registry versions count as newer ---
@@ -682,12 +870,12 @@ FAILED=$((FAILED + $(printf '%s\n' "$_rc_out" | grep -c '^FAIL' || :)))
 [ -n "$(printf '%s\n' "$_rc_out" | grep '^ok')" ] || fail "release: the config tests did not run"
 
 # --- Clone mode without setup.sh: the wrapper finds its own tree ---
-check "clone: bin/corti-bridge --version" "$(env -u CORTI_PROXY_DIR -u CC_PROXY_DIR sh "$REPO/bin/corti-bridge" --version 2>/dev/null)" \
+check "clone: bin/corti-bridge --version" "$(env -u CORTI_PROXY_DIR -u CC_PROXY_DIR HOME="$SCRATCH" sh "$REPO/bin/corti-bridge" --version 2>/dev/null)" \
   "$(sed -n 's/^  "version": "\(.*\)",$/\1/p' "$REPO/package.json")"
 _cl_tmp="$(mktemp -d)"
 sed 's/"version": "[^"]*"/"version": "9.9.9"/' "$REPO/package.json" >"$_cl_tmp/package.json"
 touch "$_cl_tmp/gateway.mjs"
-check "clone: CORTI_PROXY_DIR beats self-resolution" "$(CORTI_PROXY_DIR="$_cl_tmp" sh "$REPO/bin/corti-bridge" --version 2>/dev/null)" "9.9.9"
+check "clone: CORTI_PROXY_DIR beats self-resolution" "$(HOME="$SCRATCH" CORTI_PROXY_DIR="$_cl_tmp" sh "$REPO/bin/corti-bridge" --version 2>/dev/null)" "9.9.9"
 rm -rf "$_cl_tmp"
 
 # --- Install mode: only a tree without setup.sh is the npm package ---
@@ -710,6 +898,10 @@ check "mode: worktree update refuses" "$(_im_update_rc)" "1"
 rm -f "$_im/.git" "$_im/setup.sh"
 check "mode: tree without setup.sh is the package" "$(_im_mode)" "package"
 check "mode: package update prints npm advice" "$(_im_update_rc)" "0"
+for _im_lib in doctor models; do
+  check "broken: doctor exits 2 without lib/$_im_lib.sh" \
+    "$(mv "$_im/lib/$_im_lib.sh" "$_im/off.sh"; env HOME="$_im/home" CORTI_PROXY_DIR="$_im" sh "$_im/bin/corti-bridge" doctor >/dev/null 2>&1 && echo 0 || echo $?; mv "$_im/off.sh" "$_im/lib/$_im_lib.sh")" "2"
+done
 # A broken install still answers --json with one object; profile.sh is any lib but the emitter's own.
 rm -f "$_im/lib/profile.sh"
 _im_out="$(env HOME="$_im/home" CORTI_PROXY_DIR="$_im" sh "$_im/bin/corti-bridge" setup --json </dev/null 2>/dev/null)" && _im_rc=0 || _im_rc=$?

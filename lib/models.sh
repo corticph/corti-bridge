@@ -87,9 +87,8 @@ models_fingerprint() {
     sed -n 's/.*"system_fingerprint"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1
 }
 
-# Drops the fable tier when its fingerprint matches opus. An empty fingerprint = no dedupe
-# (unreachable/cold gateway leaves tiers as ranked).
-# $1 models.env content; echoes it back, fable lines removed if they are a duplicate.
+# Echoes models.env content $1 without its fable lines when fable is opus by id or, unless $2 =
+# id-only, by fingerprint. An empty fingerprint = no dedupe (cold pod: tiers stay as ranked).
 models_dedupe_fable() {
   _md_fb="$(printf '%s\n' "$1" | sed -n 's/^ANTHROPIC_DEFAULT_FABLE_MODEL="\(.*\)"$/\1/p')"
   if [ -z "$_md_fb" ]; then
@@ -97,8 +96,15 @@ models_dedupe_fable() {
     return 0
   fi
   _md_op="$(printf '%s\n' "$1" | sed -n 's/^ANTHROPIC_DEFAULT_OPUS_MODEL="\(.*\)"$/\1/p')"
-  _md_fp_fb="$(models_fingerprint "$_md_fb")"
-  _md_fp_op="$(models_fingerprint "$_md_op")"
+  _md_fp_fb=''
+  if [ "$_md_fb" = "$_md_op" ]; then
+    ui_detail "fable $_md_fb is the opus model - leaving the fable tier unset"
+    printf '%s\n' "$1" | grep -v '^ANTHROPIC_DEFAULT_FABLE_MODEL'
+    return 0
+  elif [ "${2:-}" != id-only ]; then
+    _md_fp_fb="$(models_fingerprint "$_md_fb")"
+    _md_fp_op="$(models_fingerprint "$_md_op")"
+  fi
 
   if [ -n "$_md_fp_fb" ] && [ "$_md_fp_fb" = "$_md_fp_op" ]; then
     ui_detail "$_md_fb is $_md_op under another name - leaving the fable tier unset"
@@ -147,10 +153,31 @@ models_unknown_window_line() {
   unset _md_uw_prev
 }
 
+# Echoes "tier=id,..." for each pinned tier in models.env $3 whose model the catalog $2 holds.
+# A pin outside the catalog is dropped: the caller chose that catalog's models. $1 = models.mjs.
+models_catalog_pins() {
+  [ -f "$3" ] || return 0
+  _mc_out=''
+  for _mc_tier in fable opus sonnet haiku; do
+    _mc_key="ANTHROPIC_DEFAULT_$(printf '%s' "$_mc_tier" | tr '[:lower:]' '[:upper:]')_MODEL"
+    [ "$(models_env_get "$3" "${_mc_key}_PIN" || true)" = 1 ] || continue
+    _mc_id="$(models_env_get "$3" "$_mc_key" || true)"
+    case "$_mc_id" in '') continue ;; esac
+    # --emit rejects an id the ranker can't use from this catalog, which is the membership test;
+    # a comma would smuggle a second pick past it.
+    if case "$_mc_id" in *,*) false ;; esac && node "$1" --emit "$2" "$_mc_tier=$_mc_id" >/dev/null 2>&1; then
+      _mc_out="${_mc_out:+$_mc_out,}$_mc_tier=$_mc_id"
+    else
+      ui_detail "$_mc_tier pin $_mc_id is not a usable model in the catalog - re-ranked"
+    fi
+  done
+  printf '%s' "$_mc_out"
+}
+
 # 0 = models.env present and current, 1 = not written (caller records it).
 # Outcome for scripted callers: CC_MODELS_WROTE (1 = this run wrote the file), CC_MODELS_FAIL
 # (reason code when not written), CC_MODELS_HTTP (status behind credentials_rejected / http_error).
-# $1 state dir, $2 force (1 = --fresh: overwrite even if it exists),
+# $1 state dir, $2 force (1 = --fresh or --catalog: overwrite even if it exists),
 # $3 experimental (1 = fetch with ?experimental=true so betas compete for fable)
 models_configure() {
   _md_dir="$1"
@@ -186,11 +213,16 @@ models_configure() {
   fi
 
   _md_rc=0
-  _MD_STATUS_FILE="$(mktemp "${TMPDIR:-/tmp}/corti-status.XXXXXX")"
-  _md_catalog="$(models_fetch_catalog "$_md_exp")" || _md_rc=$?
-  CC_MODELS_HTTP="$(cat "$_MD_STATUS_FILE" 2>/dev/null || true)"
-  rm -f "$_MD_STATUS_FILE"
-  unset _MD_STATUS_FILE
+  if [ -n "${CC_CATALOG:-}" ]; then
+    # A caller-supplied /models body (setup --catalog) stands in for the fetch.
+    _md_catalog="$CC_CATALOG"
+  else
+    _MD_STATUS_FILE="$(mktemp "${TMPDIR:-/tmp}/corti-status.XXXXXX")"
+    _md_catalog="$(models_fetch_catalog "$_md_exp")" || _md_rc=$?
+    CC_MODELS_HTTP="$(cat "$_MD_STATUS_FILE" 2>/dev/null || true)"
+    rm -f "$_MD_STATUS_FILE"
+    unset _MD_STATUS_FILE
+  fi
   case "$_md_rc" in
     0) ;;
     2) CC_MODELS_FAIL=models_unreachable; return 1 ;;
@@ -200,10 +232,24 @@ models_configure() {
 
   # Callers set the repo root before sourcing: CC_REPO_DIR from setup.sh, REPO from the tests.
   _md_js="${CC_REPO_DIR:-${REPO:-.}}/lib/models.mjs"
-  # A detection starts from scratch: no tier choice, pinned or not, survives it. Choosing a
-  # model per tier is the picker's job (models_pick); only the opt-in settings below carry over.
-  _md_env="$(node "$_md_js" "$_md_catalog")" || { CC_MODELS_FAIL=models_parse_failed; return 1; }
-  _md_env="$(models_dedupe_fable "$_md_env")"
+  # A detection starts from scratch: no pin survives it, except one the caller's catalog still holds
+  # (setup --catalog without --fresh). Only the opt-in settings below carry over.
+  _md_picks=''
+  [ "${CC_KEEP_PINS:-0}" != 1 ] || _md_picks="$(models_catalog_pins "$_md_js" "$_md_catalog" "$_md_file")"
+  if [ -n "$_md_picks" ]; then
+    _md_env="$(node "$_md_js" --emit "$_md_catalog" "$_md_picks")" || { CC_MODELS_FAIL=models_parse_failed; return 1; }
+    for _md_tier in FABLE OPUS SONNET HAIKU; do
+      case ",$_md_picks," in
+        *",$(printf '%s' "$_md_tier" | tr '[:upper:]' '[:lower:]')="*)
+          _md_env="$(printf '%s\nANTHROPIC_DEFAULT_%s_MODEL_PIN="1"' "$_md_env" "$_md_tier")" ;;
+      esac
+    done
+  else
+    _md_env="$(node "$_md_js" "$_md_catalog")" || { CC_MODELS_FAIL=models_parse_failed; return 1; }
+  fi
+  # A pinned fable skips the fingerprint probe, as in the picker, but never repeats opus by id.
+  case ",$_md_picks," in *,fable=*) _md_dd=id-only ;; *) _md_dd='' ;; esac
+  _md_env="$(models_dedupe_fable "$_md_env" "$_md_dd")"
 
   # Read before overwrite so --fresh keeps an existing CORTI_EXPERIMENTAL.
   _md_env="$(printf '%s\n%s' "$_md_env" "$(models_experimental_line "$_md_exp" "$_md_file")")"

@@ -135,6 +135,19 @@ configure_models_usable() {
     ' sh "$1" </dev/null >/dev/null 2>&1
 }
 
+# Reads a caller-filtered /models body into CC_CATALOG; 1 when the ranker can't use it.
+configure_catalog_load() {
+  ui_step "Reading the model catalog"
+  if ! CC_CATALOG="$(cat -- "$1" 2>/dev/null)" ||
+    ! node "$CC_REPO_DIR/lib/models.mjs" "$CC_CATALOG" >/dev/null 2>&1; then
+    CC_CATALOG=''
+    ui_error "can't read $1, or it is not a /models response with a usable chat model"
+    ui_explain "Pass the body of GET /models, keeping the entries to rank." "" "Nothing was configured."
+    return 1
+  fi
+  ui_detail "ranking only the models in $1"
+}
+
 # JSON string body: control characters dropped, backslash and quote escaped.
 configure_json_str() {
   printf '%s' "$1" | LC_ALL=C tr -d '\000-\037' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
@@ -204,14 +217,18 @@ configure_usage() {
 corti-bridge setup — check dependencies and credentials, choose the Claude Code profile,
 and detect which Corti models back Claude Code's tiers.
 
-Usage: corti-bridge setup [--yes] [--json] [--fresh] [--experimental]
+Usage: corti-bridge setup [--yes] [--json] [--fresh] [--experimental] [--catalog <file>]
 
   --yes           Never prompt: the recommended profile (~/.claude), detect models
   --json          Print one JSON result object on stdout (implies --yes); progress
                   stays on stderr
   --fresh         Re-detect models from Corti and re-ask the profile choice, starting
                   from scratch: no pinned tier is kept
-  --experimental  Include beta models when detecting (first run, or with --fresh)
+  --experimental  Include beta models when detecting (first run, --fresh or --catalog)
+  --catalog <file>
+                  Rank only the models in <file> (a GET /models response body) instead
+                  of fetching /models; keeps an existing profile, and re-ranks every tier
+                  but one pinned to a model in <file> (with --fresh, every tier)
 
 Never edits PATH or shell startup files. Re-running without --fresh keeps the existing
 profile and model mapping; pick models per tier with: corti-bridge models
@@ -233,6 +250,10 @@ configure_run_verb() {
   CC_MODELS_WROTE=0
   CC_PROFILE_WROTE=0
   CC_PROFILE_DIR=''
+  CC_CATALOG=''
+  CC_KEEP_PINS=0
+  _cf_catalog_file=''
+  _cf_fresh=0
   for _cf_arg in "$@"; do
     case "$_cf_arg" in
       --json) _cf_json=1; CC_ASSUME_YES=1 ;;
@@ -251,7 +272,9 @@ configure_run_verb() {
     trap 'configure_json_signal 130' INT
     trap 'configure_json_signal 143' TERM
   fi
-  for _cf_arg in "$@"; do
+  while [ $# -gt 0 ]; do
+    _cf_arg="$1"
+    shift
     case "$_cf_arg" in
       --yes) CC_ASSUME_YES=1 ;;
       --json) ;;
@@ -259,6 +282,20 @@ configure_run_verb() {
       --fresh)
         CC_DETECT_MODELS=1
         CC_ASK_PROFILE=1
+        _cf_fresh=1
+        ;;
+      # Re-ranks models only: the caller chose models, not a profile, so profile.env is kept.
+      --catalog)
+        if [ $# -gt 0 ] && [ -n "$1" ] && case "$1" in --*) false ;; esac; then
+          _cf_catalog_file="$1"
+          shift
+          CC_DETECT_MODELS=1
+        else
+          printf 'corti-bridge setup: --catalog needs a file\n\n' >&2
+          configure_usage >&2
+          CC_REASON=usage
+          return 1
+        fi
         ;;
       -h | --help)
         configure_usage
@@ -275,6 +312,8 @@ configure_run_verb() {
     esac
   done
   export CC_ASSUME_YES
+  # --fresh drops every pin, with or without a catalog.
+  [ -z "$_cf_catalog_file" ] || [ "$_cf_fresh" = 1 ] || CC_KEEP_PINS=1
 
   ui_step "corti-bridge setup${CC_VERSION:+ ($CC_VERSION)}"
 
@@ -301,6 +340,12 @@ configure_run_verb() {
       "" \
       "Nothing was configured."
     CC_REASON="${CC_CREDS_REASON:-creds_missing}"
+    return 1
+  fi
+
+  # Checked before anything is written, so a bad catalog leaves every file as it was.
+  if [ -n "$_cf_catalog_file" ] && ! configure_catalog_load "$_cf_catalog_file"; then
+    CC_REASON=catalog_invalid
     return 1
   fi
 
