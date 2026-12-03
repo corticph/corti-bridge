@@ -1418,7 +1418,8 @@ export async function translateRequest(body, opts) {
       if (tc.type === "auto") req.tool_choice = "auto";
       else if (tc.type === "any") req.tool_choice = "required";
       else if (tc.type === "tool" && typeof tc.name === "string")
-        req.tool_choice = { type: "function", function: { name: tc.name } };
+        // A forced hidden tool is not declared upstream; force its forwarder instead.
+        req.tool_choice = { type: "function", function: { name: forwarderFor?.(tc.name) ?? tc.name } };
       else if (tc.type === "none") req.tool_choice = "none";
       if (tc.type !== "none" && tc.disable_parallel_tool_use === true)
         req.parallel_tool_calls = false;

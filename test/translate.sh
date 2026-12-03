@@ -1660,6 +1660,8 @@ check("tool search hidden: shown names are stubs, and every server gets a forwar
 check("tool search hidden A1: upstream tools are byte-identical before and after a load",
   JSON.stringify(hyAfter.request.tools), JSON.stringify(hyBefore.request.tools));
 check("tool search hidden: plan state is reported", hyAfter.toolSearch, "hidden");
+check("tool search hidden: a forced hidden tool forces its forwarder",
+  (await translateRequest({ ...hyBody(true), tool_choice: { type: "tool", name: "mcp__linear__list_issues" } })).request.tool_choice?.function?.name, "mcp__linear__CallDeferredTool");
 check("tool search hidden: a past call goes upstream through the forwarder",
   JSON.stringify(hyAfter.request.messages.flatMap((m) => m.tool_calls ?? []).find((c) => c.id === "toolu_h2")?.function),
   JSON.stringify({ name: "mcp__linear__CallDeferredTool", arguments: JSON.stringify({ name: "mcp__linear__list_issues", input: { limit: 3 } }) }));
