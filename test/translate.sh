@@ -7,7 +7,8 @@ set -eu
 
 REPO=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 
-node --input-type=module -e '
+# Piped, not passed with -e: Linux caps a single argument at 128 KiB.
+printf '%s' '
 import { translateRequest, translateError, promptTooLong, applyIntercepts, createStreamTranslator, advisorContinuationErrorCode, translateCompletion, _resetAdvisorProcessed, recordAdvisorGuidance, _resetAdvisorGuidance, consultCarry, splitConsult, consultAnchor, recordConsults, _resetWebSearchCache, _resetImageCache, estimateTokens, resolveEffort, runAdvisor, advisorTimeoutMs } from "'"$REPO"'/translate.mjs";
 import { serializeAdvisorInput } from "'"$REPO"'/lib/advisor-transcript.mjs";
 import { resolveVisionModel, VISION_DEFAULT, VISION_TIERS } from "'"$REPO"'/lib/vision.mjs";
@@ -1835,4 +1836,4 @@ console.log("");
 if (failed === 0) { console.log("all checks passed"); process.exit(0); }
 console.log(`${failed} check(s) failed`);
 process.exit(1);
-'
+' | node --input-type=module -
