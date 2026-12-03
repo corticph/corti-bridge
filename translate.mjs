@@ -143,7 +143,8 @@ function mapModel(model) {
   if (/opus/i.test(model)) return process.env.ANTHROPIC_DEFAULT_OPUS_MODEL || model;
   if (/sonnet/i.test(model)) return process.env.ANTHROPIC_DEFAULT_SONNET_MODEL || model;
   if (/haiku/i.test(model)) return process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL || model;
-  if (/fable/i.test(model)) return process.env.ANTHROPIC_DEFAULT_FABLE_MODEL || model;
+  // An unmapped Fable shadows Opus: a gateway booted without the launch fallback still serves it.
+  if (/fable/i.test(model)) return process.env.ANTHROPIC_DEFAULT_FABLE_MODEL || process.env.ANTHROPIC_DEFAULT_OPUS_MODEL || model;
   return model;
 }
 

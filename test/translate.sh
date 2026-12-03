@@ -163,6 +163,12 @@ check("model mapping: claude-opus-5 → corti-s1", mappedOpus, "corti-s1");
 check("model mapping: claude-sonnet-* → corti-s1-instant", mappedSonnet, "corti-s1-instant");
 check("model mapping: claude-haiku-* → corti-s1-mini-instant", mappedHaiku, "corti-s1-mini-instant");
 check("model mapping: corti-s1 unchanged", unmapped, "corti-s1");
+const fableTo = async () => (await translateRequest({ model: "claude-fable-5-2", max_tokens: 16, messages: [{ role: "user", content: "hi" }] })).request.model;
+delete process.env.ANTHROPIC_DEFAULT_FABLE_MODEL;
+check("model mapping: claude-fable-* with no Fable mapping goes to the Opus model", await fableTo(), "corti-s1");
+process.env.ANTHROPIC_DEFAULT_FABLE_MODEL = "corti-s1-ultra";
+check("model mapping: a Fable mapping still wins", await fableTo(), "corti-s1-ultra");
+delete process.env.ANTHROPIC_DEFAULT_FABLE_MODEL;
 
 // applyIntercepts is the shared function called by both gateway modes. Test it directly
 // to verify it works without translateRequest\x27s translation layer.
