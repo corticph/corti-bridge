@@ -1636,6 +1636,75 @@ deltaBody.messages.push({ role: "system", content: [{ type: "text", text: ANNOUN
 check("tool search: delta announcements append in order of first appearance",
   JSON.stringify(announcedDeferredNames(deltaBody)), JSON.stringify(["CronCreate", "CronList", "mcp__supabase-prod__execute_sql", "WebFetch"]));
 check("tool search: no announcement reads as null", announcedDeferredNames({ messages: [{ role: "user", content: "hi" }] }), null);
+
+// Shortened announcement: a `mcp__<server>__* (N)` row hides the names of a server. Shown names keep
+// their stubs; once one server is hidden, every server gets `mcp__<server>__CallDeferredTool`.
+const SHORT_ANNOUNCE = (rows) => "The following deferred tools are available via ToolSearch. Their schemas are NOT loaded. This list is shortened to save room: a row such as mcp__claude_ai_Slack__* (42) stands for 42 tools of that server. For a tool whose full name you know, use query \"select:<name>[,<name>...]\". Load a tool\u0027s schema before you call it. The tools are:\n" + rows.join("\n") + "\n\nWhen the step in front of you is one that an entry in this list is made for, load it.";
+const LIST_ISSUES = { name: "mcp__linear__list_issues", description: "List issues.", defer_loading: true, input_schema: { type: "object", properties: { limit: { type: "number" }, labels: { type: "array" } } } };
+const hyRows = ["CronCreate", "McpTaskCheck: When the user asks how a background task is going", "mcp__linear__* (90)", "mcp__notion__notion-search"];
+const hyBody = (loaded) => {
+  const b = { model: "corti-s1", max_tokens: 64, tools: loaded ? [...BASE_TOOLS.slice(0, 2), LIST_ISSUES, PLACEHOLDER] : BASE_TOOLS,
+    messages: [{ role: "system", content: SHORT_ANNOUNCE(hyRows) }, { role: "user", content: "list my issues" }] };
+  if (loaded) b.messages.push(
+    { role: "assistant", content: [{ type: "tool_use", id: "toolu_h1", name: "ToolSearch", input: { query: "+linear issues" } }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_h1", content: [{ type: "tool_reference", tool_name: "mcp__linear__list_issues" }] }] },
+    { role: "assistant", content: [{ type: "tool_use", id: "toolu_h2", name: "mcp__linear__list_issues", input: { limit: 3 } }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_h2", content: "[]" }] },
+  );
+  return b;
+};
+const hyBefore = await translateRequest(hyBody(false));
+const hyAfter = await translateRequest(hyBody(true));
+check("tool search hidden: shown names are stubs, and every server gets a forwarder once one is hidden",
+  hyBefore.request.tools.map((t) => t.function.name).join(","), "Bash,ToolSearch,CronCreate,McpTaskCheck,mcp__notion__notion-search,mcp__linear__CallDeferredTool,mcp__notion__CallDeferredTool");
+check("tool search hidden A1: upstream tools are byte-identical before and after a load",
+  JSON.stringify(hyAfter.request.tools), JSON.stringify(hyBefore.request.tools));
+check("tool search hidden: plan state is reported", hyAfter.toolSearch, "hidden");
+check("tool search hidden: a past call goes upstream through the forwarder",
+  JSON.stringify(hyAfter.request.messages.flatMap((m) => m.tool_calls ?? []).find((c) => c.id === "toolu_h2")?.function),
+  JSON.stringify({ name: "mcp__linear__CallDeferredTool", arguments: JSON.stringify({ name: "mcp__linear__list_issues", input: { limit: 3 } }) }));
+check("tool search hidden: the ToolSearch result names the forwarder",
+  hyAfter.request.messages.find((m) => m.role === "tool" && m.tool_call_id === "toolu_h1").content.endsWith("To call mcp__linear__list_issues, call mcp__linear__CallDeferredTool with name set to the tool\u0027s name and input set to its arguments."), true);
+const hyLater = hyBody(true);
+hyLater.messages.push({ role: "assistant", content: "No issues." }, { role: "user", content: "thanks" });
+check("tool search hidden A1: earlier upstream messages are byte-identical a turn later",
+  JSON.stringify((await translateRequest(hyLater)).request.messages.slice(0, hyAfter.request.messages.length)), JSON.stringify(hyAfter.request.messages));
+const hyCtx = { msgId: "msg_h", requestedModel: "corti-s1", stubSchemas: hyAfter.stubSchemas, onDiagnostic: () => {} };
+const hyCall = (args) => translateCompletion({ choices: [{ message: { role: "assistant", content: "", tool_calls: [{ id: "call_h", type: "function",
+  function: { name: "mcp__linear__CallDeferredTool", arguments: JSON.stringify(args) } }] }, finish_reason: "tool_calls" }], usage: {} }, hyCtx).content[0];
+const hyReal = (input) => JSON.stringify({ type: "tool_use", id: "call_h", name: "mcp__linear__list_issues", input });
+check("tool search hidden: a forwarder call reaches the client as the real tool, typed",
+  JSON.stringify(hyCall({ name: "list_issues", input: JSON.stringify({ limit: "2", labels: "[\"bug\"]" }) })), hyReal({ limit: 2, labels: ["bug"] }));
+check("tool search hidden: drifted forwarder keys still unwrap", JSON.stringify(hyCall({ toolName: "list_issues", toolArgs: "{\"limit\": 1}" })), hyReal({ limit: 1 }));
+check("tool search hidden: flat arguments beside the name are the input", JSON.stringify(hyCall({ name: "list_issues", limit: 1 })), hyReal({ limit: 1 }));
+check("tool search hidden: a call nested as JSON text unwraps", JSON.stringify(hyCall({ call: "{\"name\": \"mcp__linear__list_issues\", \"input\": {\"limit\": 1}}" })), hyReal({ limit: 1 }));
+check("tool search hidden: a forwarder call naming no loaded tool reaches the client as is",
+  hyCall({ name: "bug", color: "red" }).name, "mcp__linear__CallDeferredTool");
+const hyFailed = hyBody(true);
+hyFailed.messages.push(
+  { role: "assistant", content: [{ type: "tool_use", id: "toolu_h3", name: "mcp__linear__CallDeferredTool", input: { color: "red" } }] },
+  { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_h3", content: "No such tool", is_error: true }] },
+);
+check("tool search hidden: a past forwarder-named call is not wrapped again",
+  JSON.stringify((await translateRequest(hyFailed)).request.messages.flatMap((m) => m.tool_calls ?? []).find((c) => c.id === "toolu_h3")?.function),
+  JSON.stringify({ name: "mcp__linear__CallDeferredTool", arguments: JSON.stringify({ color: "red" }) }));
+const hyEvents = [];
+const hyStream = createStreamTranslator(hyCtx, (type, data) => hyEvents.push([type, data]));
+const hyChunk = (tc, fin) => ({ choices: [{ index: 0, delta: tc ? { tool_calls: [tc] } : {}, finish_reason: fin ?? null }] });
+hyStream.feed(hyChunk({ index: 0, id: "call_s", type: "function", function: { name: "mcp__linear__CallDeferredTool", arguments: "" } }));
+hyStream.feed(hyChunk({ index: 0, function: { arguments: "{\"name\": \"mcp__linear__list_issues\", " } }));
+hyStream.feed(hyChunk({ index: 0, function: { arguments: "\"input\": {\"limit\": \"4\"}}" } }));
+hyStream.feed(hyChunk({ index: 1, id: "call_c", type: "function", function: { name: "CronCreate", arguments: "{\"cron\": \"* * * * *\", \"prompt\": \"x\"}" } }));
+hyStream.feed(hyChunk(null, "tool_calls"));
+check("tool search hidden: streamed forwarder calls start as the real tool, in order",
+  hyEvents.filter(([t]) => t === "content_block_start").map(([, d]) => d.content_block.name).join(","), "mcp__linear__list_issues,CronCreate");
+check("tool search hidden: streamed forwarder input arrives whole and typed",
+  hyEvents.filter(([t, d]) => t === "content_block_delta" && d.index === 0).map(([, d]) => d.delta.partial_json).join(""), "{\"limit\":4}");
+check("tool search: a described row in a full list does not end it",
+  JSON.stringify(announcedDeferredNames({ messages: [{ role: "system", content: ANNOUNCE(["CronCreate", "McpTaskCheck: When the user asks", "WebFetch"]) }] })),
+  JSON.stringify(["CronCreate", "McpTaskCheck", "WebFetch"]));
+check("tool search hidden: the shortened header counts only on the announcement line",
+  announcedDeferredNames({ messages: [{ role: "system", content: "Notes. Load a tool\u0027s schema before you call it. The tools are:\nCronCreate" }] }), null);
 // A loaded tool no announcement named is still declared, after the announced ones.
 const lateBody = afterLoad();
 lateBody.tools = [...lateBody.tools, { name: "mcp__late__tool", description: "late", input_schema: { type: "object", properties: {} }, defer_loading: true }];
