@@ -56,7 +56,7 @@ CLAUDE_CODE_MAX_CONTEXT_TOKENS="524288"
 
 ### The tiers
 
-`fable` is a fourth tier Claude Code recognises alongside opus, sonnet and haiku, sitting above opus — it's where a model stronger than the opus pick goes. It is optional in `models.env`, the one tier the installer may leave out; Claude Code still offers a Fable row, so when no fable model is mapped the wrapper points it at the opus tier's model at launch (the picker labels it "same model as Opus") (and the gateway maps a `claude-fable-*` id to opus as well).
+`fable` is a fourth tier Claude Code recognises alongside opus, sonnet and haiku, sitting above opus — it's where a model stronger than the opus pick goes. It is optional in `models.env`, the one tier the installer may leave out; Claude Code still offers a Fable row, so when no fable model is mapped the wrapper points it at the opus tier's model at launch, labelled "same model as Opus" in the picker, and the gateway maps a `claude-fable-*` id to opus as well.
 
 Only `bin/corti-bridge` reads this file; it exports these as environment variables just before launching Claude Code. **Nothing is written to any `settings.json`, yours or otherwise** — which is what keeps Corti model IDs from leaking into a plain `claude` session.
 
