@@ -405,6 +405,25 @@ _wle_uw="$(CORTI_DIR="$_wle_dir" CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORC
   printf "%s" "${CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT:-}"
 ' sh "$_wle_fn" 2>/dev/null)"
 check "wle: unknown-window skip exported verbatim" "$_wle_uw" "1"
+# Claude Code's Fable row needs a model: with none in models.env it is the Opus tier's, exported.
+# $1 = the exported variable to read; any further args are env assignments for the launch.
+_wle_fable() {
+  _wle_v="$1"
+  shift
+  env -u ANTHROPIC_DEFAULT_FABLE_MODEL -u ANTHROPIC_DEFAULT_FABLE_MODEL_DESCRIPTION -u ANTHROPIC_DEFAULT_OPUS_MODEL \
+    CORTI_DIR="$_wle_dir" "$@" sh -c '
+    set -eu
+    eval "$1"
+    load_models_env
+    env | sed -n "s/^$2=//p"
+  ' sh "$_wle_fn" "$_wle_v" 2>/dev/null
+}
+check "wle: Fable falls back to the Opus model at launch" "$(_wle_fable ANTHROPIC_DEFAULT_FABLE_MODEL)" "corti-s1"
+printf 'ANTHROPIC_DEFAULT_FABLE_MODEL="corti-s1-ultra"\n' >>"$_wle_dir/models.env"
+check "wle: a Fable set in models.env is kept" "$(_wle_fable ANTHROPIC_DEFAULT_FABLE_MODEL)" "corti-s1-ultra"
+# A launch from inside a bridge session inherits the parent's fallback label.
+check "wle: a Fable set in models.env gets no fallback description, even an inherited one" \
+  "$(_wle_fable ANTHROPIC_DEFAULT_FABLE_MODEL_DESCRIPTION ANTHROPIC_DEFAULT_FABLE_MODEL_DESCRIPTION="same model as Opus")" ""
 rm -rf "$_wle_dir"
 
 # --- Packaged mode: npm pack -> scratch-prefix global install -> the corti-cli contract ---

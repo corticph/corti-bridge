@@ -185,6 +185,15 @@ load_models_env() {
             export "ANTHROPIC_DEFAULT_${_cap}_MODEL_SUPPORTED_CAPABILITIES"
     done
     unset _cap
+    # Claude Code offers a Fable row whatever the catalog holds; unmapped, it 404s upstream.
+    if [ -z "${ANTHROPIC_DEFAULT_FABLE_MODEL:-}" ] && [ -n "${ANTHROPIC_DEFAULT_OPUS_MODEL:-}" ]; then
+        ANTHROPIC_DEFAULT_FABLE_MODEL="$ANTHROPIC_DEFAULT_OPUS_MODEL"
+        ANTHROPIC_DEFAULT_FABLE_MODEL_NAME="$ANTHROPIC_DEFAULT_OPUS_MODEL"
+        ANTHROPIC_DEFAULT_FABLE_MODEL_SUPPORTED_CAPABILITIES="${ANTHROPIC_DEFAULT_OPUS_MODEL_SUPPORTED_CAPABILITIES:-}"
+        export ANTHROPIC_DEFAULT_FABLE_MODEL_DESCRIPTION="same model as Opus"
+    fi
+    # A parent session's fallback label is inherited; it must not describe a real Fable model.
+    [ "${ANTHROPIC_DEFAULT_FABLE_MODEL_DESCRIPTION:-}" != "same model as Opus" ] || [ "${ANTHROPIC_DEFAULT_FABLE_MODEL:-}" = "${ANTHROPIC_DEFAULT_OPUS_MODEL:-}" ] || unset ANTHROPIC_DEFAULT_FABLE_MODEL_DESCRIPTION
     if [ -n "${ANTHROPIC_DEFAULT_FABLE_MODEL:-}" ]; then
         export ANTHROPIC_DEFAULT_FABLE_MODEL ANTHROPIC_DEFAULT_FABLE_MODEL_NAME
         [ -n "${ANTHROPIC_DEFAULT_FABLE_MODEL_SUPPORTED_CAPABILITIES:-}" ] &&
