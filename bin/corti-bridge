@@ -90,6 +90,37 @@ gateway_health() {
     curl -sf --max-time 1 "$GATEWAY/health" 2>/dev/null || true
 }
 
+# This launch's /model picker settings from the gateway's catalog (lib/picker.mjs): extra rows,
+# subtitles, effort levels. Prints nothing on a failure, a print run, or the caller's own --settings.
+picker_settings() {
+    for _ps_arg in "$@"; do
+        case "$_ps_arg" in -p | --print | --settings | --settings=*) return 0 ;; esac
+    done
+    # Any value is on, as in lib/models.sh and lib/doctor.sh.
+    _ps_exp=0
+    [ -z "${CORTI_EXPERIMENTAL:-}" ] || _ps_exp=1
+    # The user's own settings win: --settings would replace their modelPicker (Claude Code doesn't
+    # merge the lists) and override variables they already set.
+    _ps_rows=1
+    _ps_top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+    for _ps_f in "$profile_dir/settings.json" .claude/settings.json .claude/settings.local.json \
+        "${_ps_top:+$_ps_top/.claude/settings.json}" "${_ps_top:+$_ps_top/.claude/settings.local.json}"; do
+        if [ -n "$_ps_f" ] && grep -qs '"modelPicker"' "$_ps_f"; then _ps_rows=0; fi
+    done
+    set -- --get --data-urlencode "experimental=$_ps_exp" --data-urlencode "rows=$_ps_rows"
+    for _ps_v in CLAUDE_CODE_MODEL_CAPABILITIES ANTHROPIC_DEFAULT_OPUS_MODEL_DESCRIPTION \
+        ANTHROPIC_DEFAULT_SONNET_MODEL_DESCRIPTION ANTHROPIC_DEFAULT_HAIKU_MODEL_DESCRIPTION \
+        ANTHROPIC_DEFAULT_FABLE_MODEL_DESCRIPTION; do
+        eval "_ps_set=\${$_ps_v+x}"
+        [ -z "$_ps_set" ] || set -- "$@" --data-urlencode "keep=$_ps_v"
+    done
+    [ -z "${ANTHROPIC_DEFAULT_OPUS_MODEL:-}" ] || set -- "$@" --data-urlencode "opus=$ANTHROPIC_DEFAULT_OPUS_MODEL"
+    [ -z "${ANTHROPIC_DEFAULT_SONNET_MODEL:-}" ] || set -- "$@" --data-urlencode "sonnet=$ANTHROPIC_DEFAULT_SONNET_MODEL"
+    [ -z "${ANTHROPIC_DEFAULT_HAIKU_MODEL:-}" ] || set -- "$@" --data-urlencode "haiku=$ANTHROPIC_DEFAULT_HAIKU_MODEL"
+    [ -z "${ANTHROPIC_DEFAULT_FABLE_MODEL:-}" ] || set -- "$@" --data-urlencode "fable=$ANTHROPIC_DEFAULT_FABLE_MODEL"
+    curl -sf --max-time 4 "$@" "$GATEWAY/picker" 2>/dev/null || true
+}
+
 # Match the payload, not just a 200: any process on this port could answer the status code.
 gateway_is_ours() {
     case "${1:-}" in *'"status":"healthy"'*) return 0 ;; *) return 1 ;; esac
@@ -204,7 +235,7 @@ load_models_env() {
     if [ -n "${ANTHROPIC_DEFAULT_HAIKU_MODEL:-}" ]; then
         export CORTI_VISION_MODEL="${CORTI_VISION_MODEL:-$ANTHROPIC_DEFAULT_HAIKU_MODEL}"
     fi
-    # Gateway boot flag: fetchImageModels uses the experimental catalog when set. Absent → off.
+    # The beta opt-in: picker_settings and the models picker list betas only when set.
     if [ -n "${CORTI_EXPERIMENTAL:-}" ]; then
         export CORTI_EXPERIMENTAL
     fi
@@ -810,6 +841,8 @@ export API_FORCE_IDLE_TIMEOUT="${API_FORCE_IDLE_TIMEOUT:-0}"
 _u_behind="$(update_behind "$@" || true)"
 _u_migrate=0
 if migrate_notice_due "$@"; then _u_migrate=1; fi
+_ps_json="$(picker_settings "$@")"
+[ -z "$_ps_json" ] || set -- --settings "$_ps_json" "$@"
 if [ -n "$_u_behind" ] || [ "$_u_migrate" = 1 ]; then
     _u_status=0
     CLAUDE_CONFIG_DIR="$profile_dir" claude "$@" || _u_status=$?

@@ -1590,15 +1590,13 @@ check "IMG: opted-in image reaches upstream as image_url" \
 check "IMG: opted-in does not delegate to the vision sidecall" \
   "$(grep -c 'response_format' imgchat.log 2>/dev/null || :)" "0"
 
-# Not opted in: plain /models omits corti-s1-beta → treated as blind → the image is described via
-# the vision sidecall, which posts upstream with response_format+skipImages (a 2nd post). The
-# image_url in the log comes from that sidecall's own re-post, so 1 — the sidecall-only signature
-# is image_url *with* response_format.
+# Not opted in: the gateway still reads the experimental catalog, so a beta used anyway keeps its
+# real capabilities; the opt-in only decides which betas are offered.
 img_run 4302 ""
-check "IMG: not-opted-in delegates to the vision sidecall" \
-  "$(grep -c 'response_format' imgchat.log 2>/dev/null || :)" "1"
-check "IMG: not-opted-in sidecall post carries image_url" \
+check "IMG: not-opted-in, a sighted beta still gets its image passed through" \
   "$(grep -c 'image_url' imgchat.log 2>/dev/null || :)" "1"
+check "IMG: not-opted-in does not delegate to the vision sidecall" \
+  "$(grep -c 'response_format' imgchat.log 2>/dev/null || :)" "0"
 
 # Blind CORTI_VISION_MODEL must step down to the sighted sonnet and still fire the sidecall —
 # drives the gateway wiring of resolveVisionModel that the pure tests do not reach.

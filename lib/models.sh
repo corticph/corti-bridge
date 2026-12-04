@@ -114,8 +114,8 @@ models_dedupe_fable() {
   fi
 }
 
-# Echoes the CORTI_EXPERIMENTAL line for models.env, or nothing. When set, the gateway's
-# fetchImageModels queries /models?experimental=true (a pinned beta is only in that catalog).
+# Echoes the CORTI_EXPERIMENTAL line for models.env, or nothing. When set, betas are offered:
+# here as tier candidates, and at launch as /model rows (picker_settings).
 # $1 = this run's --experimental intent; $2 = the existing models.env path, so an unpassed
 # flag keeps the prior value.
 models_experimental_line() {
