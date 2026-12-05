@@ -32,7 +32,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: ${{ matrix.node }}
-      # smoke.sh skips its zsh/fish cases and dispatch.sh its TLS cases when these are absent
+      # smoke.sh skips its zsh/fish cases, dispatch.sh and picker.sh their TLS cases, when these are absent
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y zsh fish openssl
       # `sh` is dash on ubuntu, which holds the scripts to POSIX; one step per suite names the failure
@@ -42,6 +42,7 @@ jobs:
       - run: sh test/smoke.sh
       - run: sh test/update.sh
       - run: sh test/dispatch.sh
+      - run: sh test/picker.sh
 
   # Stable releases from main, alphas from the alpha branch, both through trusted publishing with no
   # npm token: semantic-release does its own OIDC exchange (npm's native one failed for corti-cli).

@@ -37,6 +37,7 @@ import {
 } from "./lib/retry.mjs";
 import { resolveVisionModel } from "./lib/vision.mjs";
 import { executorCwd } from "./lib/harness-text.mjs";
+import { pickerSettings, TIERS } from "./lib/picker.mjs";
 
 const HOST = process.env.CORTI_HOST ?? "127.0.0.1";
 const PORT = Number(process.env.CORTI_PORT ?? 4192);
@@ -107,11 +108,6 @@ const BYTE_CAP_BYTES = 8_000_000;
 const MEMORY_BREAKER_BYTES = 64_000_000;
 
 const DEBUG = isTruthy(process.env.CORTI_DEBUG);
-/** Opt-in from `setup.sh --experimental` / `corti-bridge models --experimental`, persisted in
- *  models.env and exported by the wrapper. The image-capability lookup (fetchCatalog) then
- *  queries /models?experimental=true so a pinned beta (e.g. multimodal corti-s1-beta) is recognized
- *  as sighted; off → plain /models, betas invisible, images described as today. */
-const EXPERIMENTAL = isTruthy(process.env.CORTI_EXPERIMENTAL);
 const _debugMaxBody = Number(process.env.CORTI_DEBUG_MAX_BODY);
 // 0 stays 0 (the "unlimited" sentinel); NaN (a non-numeric env value) falls back to the default.
 const DEBUG_MAX_BODY = Number.isFinite(_debugMaxBody) ? _debugMaxBody : 2097152;
@@ -183,6 +179,9 @@ const server = http.createServer((req, res) => {
 
   // Unprefixed on purpose: the wrapper curls it before it knows which mode a session wants.
   if (req.url === "/health") return send(res, 200, healthPayload());
+  if (req.method === "GET" && /^\/picker(\?|$)/.test(req.url)) return void handlePicker(req, res).catch(() => {
+      if (!res.headersSent) send(res, 500, { error: "picker settings failed" });
+    });
 
   const { anthropic, path: reqPath } = splitPath(req.url);
 
@@ -251,7 +250,7 @@ server.listen(PORT, HOST, () => {
   );
   if (LOG_DIR) console.log(`corti-proxy debug log dir: ${LOG_DIR}`);
   // Effort levels are needed on the first thinking request; fetch them before it arrives.
-  fetchCatalog();
+  loadCatalog();
 });
 
 // Without this, SIGTERM is the OS default: the process dies instantly and every open stream
@@ -432,85 +431,99 @@ function countTokens(body) {
   }
 }
 
-/** The set of model ids that accept image input, from the catalog (prefetched at boot, refetched on
- *  the next image request after a failure) and cached for the process lifetime. Drives
- *  interceptImages: a blind model gets its images described; a sighted model (a future multimodal
- *  corti-s1) passes images through untouched. null while unknown or after a fetch failure —
- *  interceptImages then treats every model as blind (describe), which is safer than passing an
- *  image to a model that 400s. */
+/** Corti's catalog, always the experimental one (a superset of the plain list), so every model a
+ *  session may use is described, betas included; CORTI_EXPERIMENTAL only decides which betas are
+ *  offered (lib/picker.mjs, models.sh). Fetched at boot and refreshed on demand once stale; a failed
+ *  refresh keeps the last good copy. Derived from it:
+ *  - imageModels: ids that accept images. interceptImages passes their images through and describes
+ *    the rest; null while unknown, which treats every model as blind rather than risk a 400.
+ *  - catalogEffortLevels: id → `effort.levels` ([] when the model takes no effort); null while
+ *    unknown, when translateRequest sends no effort level. */
+let catalog = null; // { at, models }
 let imageModels = null;
-let imageModelsLoading = null;
-/** model id → catalog `effort.levels` ([] when the model takes no effort), from the same fetch.
- *  null while unknown: translateRequest then sends no effort level. */
 let catalogEffortLevels = null;
+let catalogLoading = null;
 let catalogFailedAt = 0;
+const CATALOG_TTL_MS = 10 * 60_000;
+// After a failure, retry soon while nothing has loaded yet (a boot-time blip), then once a minute.
+const CATALOG_COLD_RETRY_MS = 5_000;
 const CATALOG_RETRY_MS = 60_000;
 
-/** Wait for the effort levels: prefetched at boot, refetched at most once a minute after a failure
- *  so a down /models never adds its timeout to every request. */
-async function effortLevelsLookup() {
-  if (catalogEffortLevels === null && (imageModelsLoading || Date.now() - catalogFailedAt >= CATALOG_RETRY_MS))
-    await fetchCatalog();
-  const map = catalogEffortLevels;
-  return (id) => map?.get(id);
-}
-
-function fetchCatalog() {
-  if (imageModelsLoading) return imageModelsLoading;
-  let logged = false;
-  const failed = (why) => {
-    // Once per fetch: a timeout's destroy() re-fires the error handler.
-    if (!logged) console.error(`corti-proxy: GET /models failed (${why}); effort levels unknown until a retry`);
-    logged = true;
-    imageModels = null; imageModelsLoading = null; catalogFailedAt = Date.now();
-  };
-  imageModelsLoading = new Promise((resolve) => {
+function loadCatalog() {
+  catalogLoading ??= new Promise((resolve) => {
+    let finished = false;
+    const finish = (why) => {
+      if (finished) return;
+      finished = true;
+      if (why) {
+        catalogFailedAt = Date.now();
+        console.error(`corti-proxy: GET /models failed (${why}); effort levels unknown until a retry`);
+      }
+      catalogLoading = null;
+      resolve();
+    };
     const proxyReq = https.request(
-      new URL(`${UPSTREAM_OPENAI}/models${EXPERIMENTAL ? "?experimental=true" : ""}`),
+      new URL(`${UPSTREAM_OPENAI}/models?experimental=true`),
       { agent, method: "GET", headers: { authorization: `Bearer ${BEARER}` } },
       (upstream) => {
         const chunks = [];
         upstream.on("data", (c) => chunks.push(c));
-        /** A non-200 (503, 401) can carry valid JSON with no list.data → an empty Set, not null,
-         *  so imageInterceptOpts never retries. Treat it as a fetch failure so a transient /models
-         *  outage self-heals on the next image request. */
+        // A body cut off mid-transfer fires no `end`: without this the attempt never finishes.
+        upstream.on("close", () => finish("connection closed"));
         upstream.on("end", () => {
+          if (upstream.statusCode !== 200) return finish(`HTTP ${upstream.statusCode}`);
+          let list;
           try {
-            if (upstream.statusCode !== 200) { failed(`HTTP ${upstream.statusCode}`); return resolve(); }
-            const list = JSON.parse(Buffer.concat(chunks).toString());
-            // Corti has answered 200 with an empty list transiently; cached, it would last the process.
-            if (!Array.isArray(list?.data) || !list.data.length) { failed("empty list"); return resolve(); }
-            const sighted = new Set();
-            const levels = new Map();
-            for (const m of list.data) {
-              if (!m || typeof m.id !== "string") continue;
-              if (m.capabilities?.image_input === true) sighted.add(m.id);
-              // A model without an effort object stays unknown, never "takes no effort".
-              if (m.effort?.supported === false) levels.set(m.id, []);
-              else if (Array.isArray(m.effort?.levels)) levels.set(m.id, m.effort.levels);
-            }
-            imageModels = sighted;
-            catalogEffortLevels = levels;
+            list = JSON.parse(Buffer.concat(chunks).toString());
           } catch {
-            failed("unreadable body");
-            return resolve();
+            return finish("unreadable body");
           }
-          imageModelsLoading = null;
-          resolve();
+          // Corti has answered 200 with an empty list transiently; cached, it would hide every model.
+          if (!Array.isArray(list?.data) || !list.data.length) return finish("empty list");
+          const sighted = new Set();
+          const levels = new Map();
+          for (const m of list.data) {
+            if (!m || typeof m.id !== "string") continue;
+            if (m.capabilities?.image_input === true) sighted.add(m.id);
+            // A model without an effort object stays unknown, never "takes no effort".
+            if (m.effort?.supported === false) levels.set(m.id, []);
+            else if (Array.isArray(m.effort?.levels)) levels.set(m.id, m.effort.levels);
+          }
+          catalog = { at: Date.now(), models: list.data };
+          imageModels = sighted;
+          catalogEffortLevels = levels;
+          finish();
         });
       },
     );
-    proxyReq.on("error", (err) => { failed(err.code || err.message); resolve(); });
-    /** A TCP hang (connection accepted, no response) parks imageModelsLoading forever; every
-     *  image request joins the same pending promise with no fallback. Timeout mirrors the error
-     *  handler so a hung /models self-heals. destroy() re-fires that error handler — both set the
-     *  same null state, so the double-resolve is harmless; keep them aligned if either changes. */
+    proxyReq.on("error", (err) => finish(err.code || err.message));
+    // A TCP hang (connection accepted, no response) would otherwise park every caller on this attempt.
     proxyReq.setTimeout(30_000, () => {
-      failed("timeout"); resolve(); proxyReq.destroy();
+      finish("timeout");
+      proxyReq.destroy();
     });
     proxyReq.end();
   });
-  return imageModelsLoading;
+  return catalogLoading;
+}
+
+/** The catalog for a caller. A stale copy is served while a refresh runs in the background; with
+ *  none yet, waits up to `waitMs` for an attempt, unless the last one failed too recently to retry. */
+async function currentCatalog(waitMs = Infinity) {
+  const stale = !catalog || Date.now() - catalog.at > CATALOG_TTL_MS;
+  const retryAfter = catalog ? CATALOG_RETRY_MS : CATALOG_COLD_RETRY_MS;
+  if (stale && (catalogLoading || Date.now() - catalogFailedAt >= retryAfter)) {
+    const loading = loadCatalog();
+    if (!catalog)
+      await (waitMs === Infinity ? loading : Promise.race([loading, new Promise((r) => setTimeout(r, waitMs).unref())]));
+  }
+  return catalog;
+}
+
+async function effortLevelsLookup() {
+  await currentCatalog();
+  const map = catalogEffortLevels;
+  return (id) => map?.get(id);
 }
 
 // Module-level dedup of the blind-override step-down warning: one line per bypassed model id per
@@ -656,7 +669,7 @@ function bodyHasImage(body) {
  *  logs one deduped warning per bypassed model id. */
 async function imageInterceptOpts(body, skipImages) {
   if (skipImages || !bodyHasImage(body)) return {};
-  if (imageModels === null) await fetchCatalog();
+  await currentCatalog();
   const { model, warned, fallbackFrom } = resolveVisionModel({ env: process.env, imageModels });
   if (warned && fallbackFrom && !_visionWarned.has(fallbackFrom)) {
     _visionWarned.add(fallbackFrom);
@@ -664,6 +677,24 @@ async function imageInterceptOpts(body, skipImages) {
     console.error(`corti-proxy: CORTI_VISION_MODEL "${fallbackFrom}" is not multimodal; using ${to} for image description`);
   }
   return { describeImage: (block, context) => runDescribeImage(block, context, model), imageModels };
+}
+
+// A cold gateway's launch waits this long for the first catalog, then goes on without picker settings.
+const PICKER_WAIT_MS = 3_000;
+
+/** GET /picker?opus=…&sonnet=…&haiku=…&fable=…&experimental=1&rows=0 → Claude Code settings for one
+ *  launch (lib/picker.mjs), or 503 while no catalog is known (the wrapper then launches without them). */
+async function handlePicker(req, res) {
+  const known = await currentCatalog(PICKER_WAIT_MS);
+  if (!known) return send(res, 503, { error: "model catalog unavailable" });
+  const q = new URL(req.url, "http://gateway").searchParams;
+  const tiers = Object.fromEntries(TIERS.filter((t) => q.get(t)).map((t) => [t, q.get(t)]));
+  return send(res, 200, pickerSettings(known.models, {
+    tiers,
+    experimental: q.get("experimental") === "1",
+    rows: q.get("rows") !== "0",
+    keep: q.getAll("keep"),
+  }));
 }
 
 function handleModels(res) {
