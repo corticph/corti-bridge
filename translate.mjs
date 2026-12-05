@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { serializeAdvisorInput } from "./lib/advisor-transcript.mjs";
 import { executorCwd } from "./lib/harness-text.mjs";
-import { renderToolReferences, toolsByName, planDeferredTools, deferredStub, coerceStubInput, DEFERRED_STUB_DESCRIPTION } from "./lib/tool-search.mjs";
+import { renderToolReferences, toolsByName, planDeferredTools, deferredStub, coerceStubInput, DEFERRED_STUB_DESCRIPTION, forwarderTool, forwarderServer, unwrapForwarded } from "./lib/tool-search.mjs";
 
 export const REASONING_SIGNATURE = "Y29ydGktcHJveHk="; // base64 "corti-proxy"
 
@@ -1090,12 +1090,12 @@ function blocksOf(content) {
 }
 
 // tool_reference blocks (ToolSearch) carry no text of their own: render the referenced tools.
-function toolResultText(block, byName, memo) {
+function toolResultText(block, byName, memo, forwarderFor) {
   const c = block.content;
   if (typeof c === "string") return c;
   if (Array.isArray(c)) {
     const parts = c.filter((b) => b && b.type === "text" && typeof b.text === "string").map((b) => b.text);
-    const refs = renderToolReferences(c, byName, memo);
+    const refs = renderToolReferences(c, byName, memo, forwarderFor);
     if (refs) parts.push(refs);
     return parts.join("\n\n");
   }
@@ -1160,6 +1160,9 @@ export async function translateRequest(body, opts) {
   const messages = [];
   const byName = toolsByName(body.tools);
   const renderMemo = toolRenderMemo(opts?.parentSessionId);
+  // Planned before the history: a past call to a forwarded tool goes upstream through its forwarder.
+  const deferredPlan = planDeferredTools(body);
+  const forwarderFor = deferredPlan?.forwarderFor;
   let pendingCalls = [];
   // Consults this session already made, put back before anything walks the history.
   const history = restoreAdvisorGuidance(opts?.parentSessionId, body.messages);
@@ -1208,7 +1211,9 @@ export async function translateRequest(body, opts) {
           calls.push({
             id: b.id,
             type: "function",
-            function: { name: b.name, arguments: JSON.stringify(b.input ?? {}) },
+            function: forwarderFor?.(b.name)
+              ? { name: forwarderFor(b.name), arguments: JSON.stringify({ name: b.name, input: b.input ?? {} }) }
+              : { name: b.name, arguments: JSON.stringify(b.input ?? {}) },
           });
         } else if (b.type === "advisor_tool_result") {
           // C6: advisor advice must round-trip — the OpenAI wire can't carry the server-tool
@@ -1250,7 +1255,7 @@ export async function translateRequest(body, opts) {
 
       for (const b of rawBlocks) {
         if (b.type === "tool_result") {
-          let text = toolResultText(b, byName, renderMemo);
+          let text = toolResultText(b, byName, renderMemo, forwarderFor);
           const imgs = toolResultImages(b);
 
           if (imgs.length) {
@@ -1365,8 +1370,10 @@ export async function translateRequest(body, opts) {
 
   // Deferred tools go upstream as fixed stubs so a ToolSearch load never changes the tools array
   // (A1): the real definition reaches the model inline, through the rendered tool_reference.
-  const deferredPlan = planDeferredTools(body);
-  if (deferredPlan?.stubbed) tools = tools.filter((t) => t.defer_loading !== true).concat(deferredPlan.names.map(deferredStub));
+  if (deferredPlan?.stubbed)
+    tools = tools
+      .filter((t) => t.defer_loading !== true)
+      .concat(deferredPlan.names.map(deferredStub), deferredPlan.forwarderServers.map(forwarderTool));
   else if (deferredPlan)
     dropped.push("tool search: deferred tools without an announcement to name them, forwarded as real tools (each load re-bills the prompt)");
 
@@ -1411,7 +1418,8 @@ export async function translateRequest(body, opts) {
       if (tc.type === "auto") req.tool_choice = "auto";
       else if (tc.type === "any") req.tool_choice = "required";
       else if (tc.type === "tool" && typeof tc.name === "string")
-        req.tool_choice = { type: "function", function: { name: tc.name } };
+        // A forced hidden tool is not declared upstream; force its forwarder instead.
+        req.tool_choice = { type: "function", function: { name: forwarderFor?.(tc.name) ?? tc.name } };
       else if (tc.type === "none") req.tool_choice = "none";
       if (tc.type !== "none" && tc.disable_parallel_tool_use === true)
         req.parallel_tool_calls = false;
@@ -1460,6 +1468,7 @@ export async function translateRequest(body, opts) {
   // Response translation types stub calls back from these (see coerceStubInput).
   if (deferredPlan?.stubbed && deferredPlan.schemas.size) out.stubSchemas = deferredPlan.schemas;
   if (deferredPlan) out.toolSearch = deferredPlan.stubbed ? "stubbed" : "unannounced";
+  if (deferredPlan?.forwarderServers?.length) out.toolSearch = "hidden";
   if (forwardedCount) out.forwarded = `thinking (assistant history) x${forwardedCount}`;
   if (effortTrace) out.effort = effortTrace;
   return out;
@@ -1472,6 +1481,7 @@ export async function translateRequest(body, opts) {
 export function estimateTokens(body, opts) {
   try {
     const byName = toolsByName(body?.tools);
+    const plan = planDeferredTools(body);
     let chars = 0;
     let overhead = 0;
     const add = (s) => {
@@ -1497,8 +1507,9 @@ export function estimateTokens(body, opts) {
         if (b.type === "text") add(b.text);
         else if (b.type === "image") overhead += 100;
         else if (b.type === "tool_use") {
-          add(b.name);
-          add(JSON.stringify(b.input ?? {}));
+          const fw = plan?.forwarderFor?.(b.name);
+          add(fw ?? b.name);
+          add(JSON.stringify(fw ? { name: b.name, input: b.input ?? {} } : (b.input ?? {})));
         } else if (b.type === "tool_result") {
           if (typeof b.content === "string") add(b.content);
           else if (Array.isArray(b.content)) {
@@ -1506,7 +1517,7 @@ export function estimateTokens(body, opts) {
               if (c?.type === "text") add(c.text);
               else if (c?.type === "image") overhead += 100;
             }
-            add(renderToolReferences(b.content, byName));
+            add(renderToolReferences(b.content, byName, undefined, plan?.forwarderFor));
           }
         } else if (b.type === "thinking") {
           if (fwdThinking) add(b.thinking ?? "");
@@ -1519,9 +1530,9 @@ export function estimateTokens(body, opts) {
       }
     }
 
-    // Mirrors translateRequest: stubbed deferred tools go upstream as stubs, not real schemas.
-    const plan = planDeferredTools(body);
-    for (const t of Array.isArray(body?.tools) ? body.tools : []) {
+    // Mirrors translateRequest: deferred tools go upstream as stubs and forwarders, not real schemas.
+    const forwarders = plan?.stubbed ? plan.forwarderServers.map(forwarderTool) : [];
+    for (const t of [...(Array.isArray(body?.tools) ? body.tools : []), ...forwarders]) {
       if (!t || typeof t !== "object" || !t.input_schema) continue;
       if (plan?.stubbed && t.defer_loading === true) continue;
       overhead += 16;
@@ -1726,9 +1737,12 @@ export function translateCompletion(completion, ctx) {
     } catch {
       ctx.onDiagnostic?.(`tool args JSON.parse failed for ${call.function?.name}: using {}`);
     }
-    const stubSchema = ctx?.stubSchemas?.get?.(call.function?.name);
+    let name = call.function?.name;
+    const stubSchema = ctx?.stubSchemas?.get?.(name);
     if (stubSchema) input = coerceStubInput(input, stubSchema);
-    content.push({ type: "tool_use", id: call.id || `chatcmpl-tool-local-${Math.random().toString(16).slice(2, 10)}`, name: call.function?.name, input });
+    const unwrapped = forwarderServer(name) ? unwrapForwarded(input, ctx?.stubSchemas, forwarderServer(name)) : null;
+    if (unwrapped) ({ name, input } = unwrapped);
+    content.push({ type: "tool_use", id: call.id || `chatcmpl-tool-local-${Math.random().toString(16).slice(2, 10)}`, name, input });
   }
 
   if (!content.length) content.push({ type: "text", text: "" });
@@ -1783,14 +1797,26 @@ export function createStreamTranslator(ctx, emit, startIndex = 0) {
         delta: { type: "signature_delta", signature: REASONING_SIGNATURE },
       });
     const rec = open.kind === "tool" ? [...toolBlocks.values()].find((t) => t.blockIndex === open.index) : null;
-    // A stub call's args were held back: typing them needs the whole object (coerceStubInput).
-    if (rec?.stubSchema) {
+    // A stub or forwarder call's args were held back: typing or unwrapping needs the whole object.
+    if (rec?.stubSchema || rec?.forwarded) {
       let json = rec.args;
       try {
-        json = JSON.stringify(coerceStubInput(JSON.parse(rec.args || "{}"), rec.stubSchema));
+        const args = JSON.parse(rec.args || "{}");
+        const call = rec.forwarded
+          ? unwrapForwarded(args, ctx.stubSchemas, forwarderServer(rec.name))
+          : { name: rec.name, input: coerceStubInput(args, rec.stubSchema) };
+        if (call) json = JSON.stringify(call.input);
+        if (call && rec.forwarded) Object.assign(open.rec, { name: call.name, args: json });
       } catch {
-        ctx.onDiagnostic?.(`stub tool args JSON.parse failed for ${rec.name}: sent as received`);
+        ctx.onDiagnostic?.(`${rec.forwarded ? "forwarded" : "stub"} tool args JSON.parse failed for ${rec.name}: sent as received`);
       }
+      // A forwarder block opened held: it starts here, under the real tool's name.
+      if (rec.forwarded)
+        emit("content_block_start", {
+          type: "content_block_start",
+          index: open.index,
+          content_block: { type: "tool_use", id: rec.id, name: open.rec.name, input: {} },
+        });
       if (json)
         emit("content_block_delta", {
           type: "content_block_delta",
@@ -1803,7 +1829,8 @@ export function createStreamTranslator(ctx, emit, startIndex = 0) {
     open = null;
   };
 
-  const openBlock = (kind, contentBlock) => {
+  // `held`: reserve the index but start the block at close (a forwarder's real name is in its args).
+  const openBlock = (kind, contentBlock, held = false) => {
     closeOpen();
     const index = nextBlockIndex++;
     const rec = kind === "thinking" ? { type: "thinking", thinking: "" }
@@ -1811,7 +1838,7 @@ export function createStreamTranslator(ctx, emit, startIndex = 0) {
       : { type: "tool_use", id: contentBlock.id, name: contentBlock.name, args: "" };
     emitted.push(rec);
     open = { kind, index, rec };
-    emit("content_block_start", { type: "content_block_start", index, content_block: contentBlock });
+    if (!held) emit("content_block_start", { type: "content_block_start", index, content_block: contentBlock });
   };
 
   const startMessage = () => {
@@ -1896,10 +1923,11 @@ export function createStreamTranslator(ctx, emit, startIndex = 0) {
         if (name === ADVISOR_TOOL_NAME && typeof ctx.onAdvisorToolUse === "function") {
           toolBlocks.set(idx, { blockIndex: -1, closed: true, name, id, args: "" });
         } else {
-          openBlock("tool", { type: "tool_use", id, name, input: {} });
+          const forwarded = !!forwarderServer(name);
+          openBlock("tool", { type: "tool_use", id, name, input: {} }, forwarded);
           if (!firstBlock) firstBlock = { type: "tool", id };
           const stubSchema = ctx?.stubSchemas?.get?.(name);
-          toolBlocks.set(idx, { blockIndex: open.index, closed: false, name, id, args: "", ...(stubSchema ? { stubSchema } : {}) });
+          toolBlocks.set(idx, { blockIndex: open.index, closed: false, name, id, args: "", ...(stubSchema ? { stubSchema } : {}), ...(forwarded ? { forwarded } : {}) });
         }
       }
     }
@@ -1927,7 +1955,7 @@ export function createStreamTranslator(ctx, emit, startIndex = 0) {
       rec.args += frag;
       open.rec.args += frag;
       outputChars += frag.length;
-      if (rec.stubSchema) return;
+      if (rec.stubSchema || rec.forwarded) return;
       emit("content_block_delta", {
         type: "content_block_delta",
         index: rec.blockIndex,
